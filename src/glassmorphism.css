@@ -1,0 +1,53 @@
+/* ORIVIA OO1 Global Glassmorphism Theme */
+:root {
+  --glass-bg: rgba(15, 23, 42, 0.52);
+  --glass-bg-elevated: rgba(30, 41, 59, 0.56);
+  --glass-border: rgba(255, 255, 255, 0.13);
+  --glass-highlight: rgba(56, 189, 248, 0.28);
+  --glass-shadow: 0 12px 36px rgba(2, 6, 23, 0.48);
+}
+
+html,
+body,
+#root {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 14% 16%, rgba(14, 165, 233, 0.22), transparent 42%),
+    radial-gradient(circle at 86% 20%, rgba(16, 185, 129, 0.18), transparent 40%),
+    radial-gradient(circle at 52% 88%, rgba(99, 102, 241, 0.18), transparent 46%),
+    linear-gradient(135deg, #060b19 0%, #0b132b 48%, #0f172a 100%) !important;
+  background-attachment: fixed !important;
+  color: #f1f5f9;
+}
+
+/* Apply frosted glass surfaces across cards, panels, headers, sidebars, and tables */
+aside,
+nav,
+header,
+section,
+article,
+table,
+[class*="card"],
+[class*="panel"],
+[class*="Card"],
+[class*="Panel"],
+[class*="box"],
+[class*="container"] {
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+}
+
+.orivia-glass-card {
+  background: var(--glass-bg) !important;
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: var(--glass-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  backdrop-filter: blur(18px) saturate(150%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(150%) !important;
+  border-radius: 16px !important;
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+
+.orivia-glass-card:hover {
+  border-color: var(--glass-highlight) !important;
+  transform: translateY(-2px);
+}

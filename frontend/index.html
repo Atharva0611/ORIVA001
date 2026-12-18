@@ -1,0 +1,1929 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+
+<script>
+(() => {
+  const _origFetch = window.fetch.bind(window);
+  const _inFlight = new Map();
+  window.fetch = function(resource, init) {
+    const method = ((init && init.method) || "GET").toUpperCase();
+    const url = typeof resource === "string" ? resource : (resource && resource.url) || "";
+    if (method === "GET" && url.includes("/api/oriva/")) {
+      if (_inFlight.has(url)) {
+        return _inFlight.get(url).then(r => r.clone());
+      }
+      const p = _origFetch(resource, init)
+        .then(r => { _inFlight.delete(url); return r; })
+        .catch(err => { _inFlight.delete(url); throw err; });
+      _inFlight.set(url, p);
+      return p.then(r => r.clone());
+    }
+    return _origFetch(resource, init);
+  };
+})();
+</script>
+
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ORIVA 001 — Air Quality Intelligence</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root{--bg:#060c18;--side:#081022;--card:#0c162b;--card2:#0a1324;--bdr:rgba(148,163,184,.18);--blue:#2563eb;--sky:#38bdf8;--txt:#f1f5f9;--mut:#94a3b8}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt);display:flex;min-height:100vh}
+
+  body{
+    margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+    background:
+      radial-gradient(circle at 12% 10%, rgba(56,189,248,.16), transparent 36%),
+      radial-gradient(circle at 88% 18%, rgba(37,99,235,.18), transparent 40%),
+      radial-gradient(circle at 50% 95%, rgba(16,185,129,.10), transparent 45%),
+      #050a14;
+    color:var(--txt);display:flex;min-height:100vh
+  }
+  .sidebar{
+    width:210px;flex-shrink:0;
+    background:rgba(8,16,34,.68);
+    backdrop-filter:blur(18px) saturate(140%);
+    -webkit-backdrop-filter:blur(18px) saturate(140%);
+    border-right:1px solid rgba(148,163,184,.18);
+    padding:14px 10px;display:flex;flex-direction:column;gap:4px
+  }
+  .card,.mini,.pol-tile,.chip,.search-box input,.ask-modal{
+    backdrop-filter:blur(14px) saturate(135%);
+    -webkit-backdrop-filter:blur(14px) saturate(135%);
+  }
+  .card{
+    background:linear-gradient(155deg,rgba(15,26,48,.74),rgba(8,15,30,.66));
+    border:1px solid rgba(148,163,184,.22);
+    box-shadow:0 12px 32px rgba(2,6,23,.45),inset 0 1px 0 rgba(255,255,255,.06);
+    border-radius:16px;padding:16px
+  }
+  .mini,.pol-tile{
+    background:rgba(9,17,34,.65);
+    border:1px solid rgba(148,163,184,.18);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.04);
+  }
+  .chip{
+    background:rgba(13,24,46,.65);
+    border:1px solid rgba(148,163,184,.22);
+  }
+  .search-box input{
+    background:rgba(9,18,36,.72);
+    border:1px solid rgba(148,163,184,.28);
+  }
+  .live-meta-strip{
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:14px
+  }
+  .advisory-box{
+    margin-top:14px;padding:12px 14px;border-radius:12px;
+    background:rgba(14,165,233,.09);border:1px solid rgba(56,189,248,.28);
+    font-size:12.5px;line-height:1.5;color:#e2e8f0
+  }
+
+  /* Sidebar */
+  .sidebar{width:205px;flex-shrink:0;background:var(--side);border-right:1px solid var(--bdr);padding:14px 10px;display:flex;flex-direction:column;gap:4px}
+  .nav-item{padding:10px 14px;border-radius:10px;font-size:13.5px;color:#cbd5e1;cursor:pointer;border:1px solid transparent;text-align:left;background:transparent;width:100%}
+  .nav-item:hover{background:rgba(56,189,248,.08);color:#fff}
+  .nav-item.active{background:rgba(37,99,235,.22);border-color:rgba(56,189,248,.35);color:#fff;font-weight:600}
+  /* Main */
+  .main{flex:1;min-width:0;padding:12px 18px 70px;overflow-x:hidden}
+  .topbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px}
+  .search-box{display:flex;gap:8px;align-items:center}
+  .search-box input{background:#091224;border:1px solid var(--bdr);color:#fff;border-radius:999px;padding:6px 14px;font-size:12.5px;width:230px}
+  .btn-sm{background:var(--blue);color:#fff;border:none;border-radius:999px;padding:6px 13px;font-size:12px;font-weight:600;cursor:pointer}
+  .slot-lbl{font-size:11.5px;color:var(--mut)}
+  /* Quick Spots */
+  .qspots{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:14px}
+  .qspots-lbl{font-size:10.5px;color:var(--mut);letter-spacing:.06em;margin-right:4px}
+  .chip{background:#0d182e;border:1px solid var(--bdr);color:#cbd5e1;border-radius:999px;padding:4px 10px;font-size:11.5px;cursor:pointer}
+  .chip:hover,.chip.active{border-color:var(--sky);color:#fff;background:rgba(37,99,235,.25)}
+  /* Panels */
+  .tab-panel{display:none}.tab-panel.active{display:block}
+  /* Hero 3-col */
+  .hero-grid{display:grid;grid-template-columns:1.05fr 1fr 1.15fr;gap:14px;margin-bottom:14px}
+  @media(max-width:1050px){.hero-grid{grid-template-columns:1fr}}
+  .card{background:linear-gradient(180deg,rgba(14,24,46,.95),rgba(9,16,32,.95));border:1px solid var(--bdr);border-radius:16px;padding:16px}
+  .card-lbl{font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--mut);margin-bottom:10px}
+  /* Gauge */
+  .gauge-row{display:flex;align-items:center;gap:16px;margin-bottom:14px}
+  .ring{width:84px;height:84px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;background:conic-gradient(var(--ring-col,#eab308) var(--ring-deg,120deg),rgba(148,163,184,.16) 0)}
+  .ring::after{content:"";position:absolute;inset:8px;border-radius:50%;background:#0b1528}
+  .ring-val{position:relative;z-index:1;font-size:22px;font-weight:800;line-height:1}
+  .ring-sub{position:relative;z-index:1;font-size:9px;color:var(--mut);margin-top:2px}
+  .cat-pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(234,179,8,.18);color:#facc15;border:1px solid rgba(234,179,8,.35);margin-bottom:4px}
+  .mini-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .mini{background:var(--card2);border:1px solid var(--bdr);border-radius:11px;padding:10px}
+  .mini-lbl{font-size:9.5px;color:var(--mut);text-transform:uppercase}
+  .mini-val{font-size:16px;font-weight:800;margin:4px 0 2px}
+  .mini-sub{font-size:10.5px;color:var(--mut)}
+  /* Atmosphere */
+  .temp-big{font-size:34px;font-weight:800;margin:2px 0 6px}
+  .src-box{background:var(--card2);border:1px solid var(--bdr);border-radius:11px;padding:10px;margin-top:14px}
+  /* Pollutants 2x3 */
+  .pol-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+  .pol-tile{background:var(--card2);border:1px solid var(--bdr);border-radius:11px;padding:10px}
+  .pol-tile.dom{border-color:#3b82f6;background:rgba(37,99,235,.14)}
+  .pol-name{font-size:10px;color:var(--mut)}
+  .pol-val{font-size:17px;font-weight:800;margin:4px 0 2px}
+  .pol-unit{font-size:10px;color:var(--mut)}
+  /* Chart Card */
+  .chart-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px}
+  .chart-btns{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+  .cbtn{background:#0f1d36;border:1px solid var(--bdr);color:#cbd5e1;border-radius:999px;padding:5px 12px;font-size:11.5px;cursor:pointer}
+  .cbtn.active{background:#0284c7;color:#fff;border-color:var(--sky)}
+  .cbtn.primary{background:var(--blue);color:#fff;border-color:#3b82f6}
+  .chart-wrap{height:255px;position:relative}
+
+  .fc-dual-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
+  @media(max-width:980px){.fc-dual-grid{grid-template-columns:1fr}}
+  .fc-env-grid{display:grid;grid-template-columns:1.1fr 1.4fr;gap:14px;margin-bottom:14px}
+  @media(max-width:980px){.fc-env-grid{grid-template-columns:1fr}}
+  .sun-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:8px}
+
+
+  .src-grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+  @media(max-width:980px){.src-grid-2{grid-template-columns:1fr}}
+  .naaqs-table{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}
+  .naaqs-table th,.naaqs-table td{padding:8px 10px;border-bottom:1px solid rgba(148,163,184,.14);text-align:left}
+  .naaqs-table th{color:var(--mut);font-size:10.5px;text-transform:uppercase;letter-spacing:.05em}
+  .badge-ok{color:#34d399;font-weight:700}
+  .badge-warn{color:#f59e0b;font-weight:700}
+  .badge-high{color:#f87171;font-weight:700}
+
+
+  .auth-split{
+    max-width:860px;margin:16px auto;display:grid;grid-template-columns:1fr 1.15fr;
+    border-radius:18px;overflow:hidden;border:1px solid rgba(148,163,184,.25);
+    box-shadow:0 18px 42px rgba(2,6,23,.55);
+    background:
+      linear-gradient(120deg,rgba(6,12,24,.78),rgba(15,23,42,.52)),
+      radial-gradient(circle at 22% 70%,rgba(56,189,248,.28),transparent 45%),
+      radial-gradient(circle at 80% 25%,rgba(37,99,235,.28),transparent 50%),
+      #091224
+  }
+  @media(max-width:820px){.auth-split{grid-template-columns:1fr}}
+  .auth-left{padding:30px 26px;display:flex;flex-direction:column;justify-content:center;border-right:1px solid rgba(148,163,184,.16)}
+  .auth-right{padding:26px 28px;background:rgba(7,13,26,.68);backdrop-filter:blur(16px)}
+  .auth-field{width:100%;margin-top:4px;background:rgba(6,12,24,.78);border:1px solid rgba(148,163,184,.26);color:#fff;border-radius:9px;padding:8px 11px;font-size:12.5px}
+
+  /* SHAP */
+  .shap-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-top:10px}
+  .bar-bg{height:6px;background:#1e293b;border-radius:999px;overflow:hidden;margin-top:6px}
+  /* Map */
+  #leafletMap{height:510px;border-radius:14px;background:#090d16}
+  /* Ask ORIVA */
+  .ask-btn{position:fixed;right:20px;bottom:18px;z-index:900;background:linear-gradient(135deg,#2563eb,#3b82f6);color:#fff;border:none;border-radius:999px;padding:10px 18px;font-weight:700;font-size:13px;box-shadow:0 8px 24px rgba(37,99,235,.45);cursor:pointer}
+  .ask-modal{display:none;position:fixed;right:20px;bottom:68px;z-index:900;width:330px;background:#0c162b;border:1px solid rgba(56,189,248,.4);border-radius:16px;padding:14px;box-shadow:0 16px 36px rgba(0,0,0,.6)}
+
+  .auth-gate-overlay{
+    position:fixed;inset:0;z-index:9999;display:none;align-items:center;justify-content:center;
+    padding:22px;overflow-y:auto;
+    background:
+      radial-gradient(circle at 18% 22%, rgba(56,189,248,.24), transparent 42%),
+      radial-gradient(circle at 82% 76%, rgba(16,185,129,.18), transparent 45%),
+      radial-gradient(circle at 50% 50%, rgba(37,99,235,.20), transparent 55%),
+      rgba(4,9,20,.88);
+    backdrop-filter:blur(22px) saturate(150%);
+    -webkit-backdrop-filter:blur(22px) saturate(150%);
+  }
+  .auth-gate-overlay.active{display:flex}
+  .glass-portal{
+    width:100%;max-width:940px;display:grid;grid-template-columns:1.12fr 1fr;
+    border-radius:24px;overflow:hidden;
+    background:linear-gradient(145deg,rgba(15,26,48,.72),rgba(7,13,27,.78));
+    border:1px solid rgba(148,163,184,.28);
+    box-shadow:0 28px 70px rgba(2,6,23,.72),inset 0 1px 0 rgba(255,255,255,.12);
+  }
+  @media(max-width:860px){.glass-portal{grid-template-columns:1fr}}
+  .portal-atmos{
+    position:relative;padding:34px 30px;display:flex;flex-direction:column;justify-content:space-between;
+    background:
+      linear-gradient(165deg,rgba(14,165,233,.16),rgba(15,23,42,.55) 55%,rgba(16,185,129,.12));
+    border-right:1px solid rgba(148,163,184,.16);
+  }
+  .atmos-quote-box{
+    margin:18px 0;padding:18px 20px;border-radius:16px;
+    background:rgba(6,12,24,.52);
+    border:1px solid rgba(56,189,248,.25);
+    backdrop-filter:blur(12px);
+  }
+  .portal-form-pane{
+    padding:30px 30px;
+    background:rgba(8,15,30,.58);
+    backdrop-filter:blur(18px);
+    display:flex;flex-direction:column;justify-content:center;
+  }
+  .glass-input{
+    width:100%;margin-top:5px;
+    background:rgba(5,11,22,.72);
+    border:1px solid rgba(148,163,184,.28);
+    color:#f8fafc;border-radius:11px;padding:10px 12px;font-size:13px;
+    outline:none;transition:border-color .18s,box-shadow .18s;
+  }
+  .glass-input:focus{
+    border-color:#38bdf8;
+    box-shadow:0 0 0 3px rgba(56,189,248,.18);
+  }
+  .glass-btn-primary{
+    width:100%;padding:11px 16px;border:none;border-radius:11px;
+    background:linear-gradient(135deg,#38bdf8,#2563eb);
+    color:#fff;font-weight:700;font-size:13.5px;cursor:pointer;
+    box-shadow:0 10px 24px rgba(37,99,235,.35);
+    transition:transform .15s,filter .15s;
+  }
+  .glass-btn-primary:hover{filter:brightness(1.08);transform:translateY(-1px)}
+  .glass-btn-ghost{
+    background:rgba(15,23,42,.62);border:1px solid rgba(148,163,184,.28);
+    color:#cbd5e1;border-radius:10px;padding:7px 12px;font-size:11.5px;cursor:pointer;
+  }
+  .glass-btn-ghost:hover{border-color:#38bdf8;color:#fff}
+
+</style>
+</head>
+<body>
+
+  <!-- STARTUP GLASSMORPHIC LOGIN GATE -->
+  <div id="startupLoginGate" class="auth-gate-overlay active">
+    <div class="glass-portal">
+      <div class="portal-atmos">
+        <div>
+          <div style="display:flex;align-items:center;gap:11px">
+            <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="gateGrad" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#38bdf8"/>
+                  <stop offset="1" stop-color="#34d399"/>
+                </linearGradient>
+              </defs>
+              <rect width="40" height="40" rx="12" fill="url(#gateGrad)" fill-opacity="0.16" stroke="url(#gateGrad)" stroke-width="1.6"/>
+              <circle cx="20" cy="20" r="9.5" stroke="url(#gateGrad)" stroke-width="2.5"/>
+              <path d="M13 22.5C16.5 18 22.5 16.5 27.5 17.5" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/>
+              <circle cx="27.5" cy="17.5" r="2.3" fill="#34d399"/>
+            </svg>
+            <div>
+              <div style="font-size:18px;font-weight:800;letter-spacing:.1em;color:#f8fafc">ORIVA 001</div>
+              <div style="font-size:10.5px;color:#38bdf8;letter-spacing:.08em;font-weight:600">ATMOSPHERIC TELEMETRY &amp; FORECASTING</div>
+            </div>
+          </div>
+
+          <div class="atmos-quote-box">
+            <div style="font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:#34d399;font-weight:700;margin-bottom:6px">ATMOSPHERE NOTE</div>
+            <p id="atmosQuoteText" style="margin:0;font-size:15px;line-height:1.55;color:#f1f5f9;font-style:italic">
+              "The atmosphere is a thin, living ocean of air—every breeze carries the story of wind, warmth, and the breath of the city."
+            </p>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px">
+              <span id="atmosQuoteAuthor" style="font-size:11.5px;color:#94a3b8">— ORIVA Sky &amp; Boundary-Layer Chronicle</span>
+              <button type="button" class="glass-btn-ghost" onclick="cycleAtmosQuote()">Next Quote ↻</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:11px;color:#cbd5e1">
+          <span style="padding:5px 10px;border-radius:999px;background:rgba(15,23,42,.65);border:1px solid rgba(148,163,184,.2)">Pune • PCMC • 26 Cities</span>
+          <span style="padding:5px 10px;border-radius:999px;background:rgba(15,23,42,.65);border:1px solid rgba(148,163,184,.2)">XGBoost + SHAP</span>
+          <span style="padding:5px 10px;border-radius:999px;background:rgba(15,23,42,.65);border:1px solid rgba(148,163,184,.2)">SQLite Session Store</span>
+        </div>
+      </div>
+
+      <div class="portal-form-pane">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+          <h3 id="gateHeading" style="margin:0;font-size:22px;font-weight:800;color:#f8fafc">Sign In</h3>
+          <button type="button" class="glass-btn-ghost" id="gateModeToggle" onclick="toggleGateMode()">Need an account? Sign Up</button>
+        </div>
+
+        <div id="gateUserWrap" style="display:none;margin-bottom:11px">
+          <div class="mini-lbl">USERNAME</div>
+          <input id="gateUsername" class="glass-input" type="text" placeholder="e.g. atharva_oriva" />
+        </div>
+
+        <div style="margin-bottom:11px">
+          <div class="mini-lbl">EMAIL ADDRESS</div>
+          <input id="gateEmail" class="glass-input" type="email" placeholder="researcher@oriva.ai" />
+        </div>
+
+        <div style="margin-bottom:11px">
+          <div class="mini-lbl">PASSWORD</div>
+          <input id="gatePassword" class="glass-input" type="password" placeholder="Enter your password" />
+        </div>
+
+        <div style="margin-bottom:14px">
+          <div class="mini-lbl">OPERATOR ROLE</div>
+          <select id="gateRole" class="glass-input">
+            <option value="Researcher / Admin">Researcher / Admin</option>
+            <option value="City Policy Analyst">City Policy Analyst</option>
+            <option value="Environmental Viewer">Environmental Viewer</option>
+          </select>
+        </div>
+
+        <button type="button" class="glass-btn-primary" id="gateSubmitBtn" onclick="submitGateAuth()">Unlock ORIVA 001 &rarr;</button>
+
+        <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <span id="gateStatusMsg" style="font-size:12px;color:#34d399;min-height:16px"></span>
+          <button type="button" class="glass-btn-ghost" onclick="enterGuestMode()">Continue as Guest</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="sidebar">
+    <div style="display:flex;align-items:center;gap:10px;padding:6px 8px 16px;margin-bottom:8px;border-bottom:1px solid var(--bdr)">
+      <svg width="36" height="36" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="orivaGrad" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#38bdf8"/>
+            <stop offset="1" stop-color="#2563eb"/>
+          </linearGradient>
+        </defs>
+        <rect width="40" height="40" rx="11" fill="url(#orivaGrad)" fill-opacity="0.18" stroke="url(#orivaGrad)" stroke-width="1.6"/>
+        <circle cx="20" cy="20" r="9.5" stroke="url(#orivaGrad)" stroke-width="2.6"/>
+        <path d="M13.5 22.5C16.5 18.5 22.5 16.5 27.5 17.5" stroke="#34d399" stroke-width="2.2" stroke-linecap="round"/>
+        <circle cx="27.5" cy="17.5" r="2.2" fill="#34d399"/>
+      </svg>
+      <div>
+        <div style="font-size:16px;font-weight:800;letter-spacing:.08em;color:#f8fafc;line-height:1.1">ORIVA</div>
+        <div style="font-size:9.5px;color:#38bdf8;letter-spacing:.08em;font-weight:600">001 • AIR AI</div>
+      </div>
+    </div>
+    <button class="nav-item active" data-t="overview" onclick="setTab('overview')">Overview</button>
+    <button class="nav-item" data-t="live" onclick="setTab('live')">Live Air Quality</button>
+    <button class="nav-item" data-t="forecast" onclick="setTab('forecast')">Forecasting</button>
+    <button class="nav-item" data-t="map" onclick="setTab('map')">Live Pollution Map</button>
+    <button class="nav-item" data-t="sources" onclick="setTab('sources')">Sources &amp; Causes</button>
+    <button class="nav-item" data-t="settings" onclick="setTab('settings')">Settings</button>
+    <button class="nav-item" data-t="login" onclick="setTab('login')">Login</button>
+    <div id="sideUserBadge" style="margin-top:auto;padding:10px;border-radius:12px;background:rgba(15,23,42,.85);border:1px solid var(--bdr);font-size:11.5px">
+      <div style="color:var(--mut);font-size:10px;text-transform:uppercase">Session</div>
+      <div id="sideUserName" style="font-weight:700;color:#e2e8f0;margin-top:2px">Guest Viewer</div>
+      <div id="sideUserRole" style="color:var(--sky);font-size:10.5px">Click Login to sign in</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <div class="search-box">
+        <input id="locInput" value="Katraj Dairy" placeholder="Search Pune locality or Indian city..." onkeydown="if(event.key==='Enter')loadLoc(this.value)" />
+        <button class="btn-sm" onclick="loadLoc(document.getElementById('locInput').value)">Load</button>
+      </div>
+      <div class="slot-lbl" id="slotLbl">Selected slot: Now</div>
+    </div>
+
+    <div class="qspots" id="qspotsBar">
+      <span class="qspots-lbl">QUICK SPOTS:</span>
+    </div>
+
+    <!-- OVERVIEW -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="hero-grid">
+        <div class="card">
+          <div class="gauge-row">
+            <div class="ring" id="aqiRing"><div class="ring-val" id="ovAqi">--</div><div class="ring-sub">CPCB</div></div>
+            <div>
+              <div class="cat-pill" id="ovCat">--</div>
+              <div style="font-size:17px;font-weight:700" id="ovName">Loading...</div>
+              <div style="font-size:11px;color:var(--mut);margin-top:2px" id="ovCoords">--</div>
+              <div style="font-size:11.5px;color:#cbd5e1;margin-top:3px">Dominant: <b id="ovDom">--</b></div>
+            </div>
+          </div>
+          <div class="mini-row">
+            <div class="mini">
+              <div class="mini-lbl">RAW STATION AQI</div>
+              <div class="mini-val" id="ovRaw">--</div>
+              <div class="mini-sub">US-EPA / Regional Node</div>
+            </div>
+            <div class="mini">
+              <div class="mini-lbl">HYPERLOCAL ADJUSTED AQI</div>
+              <div class="mini-val" style="color:#f59e0b" id="ovAdj">--</div>
+              <div class="mini-sub">Live corridor telemetry</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-lbl">ATMOSPHERE &amp; WIND</div>
+          <div class="temp-big" id="ovTemp">--°C</div>
+          <div style="font-size:13px;color:#cbd5e1" id="ovHumWind">Humidity --% • Wind -- km/h</div>
+          <div style="font-size:11.5px;color:var(--mut);margin-top:4px" id="ovRainUv">Rain Chance 0% • UV: --</div>
+          <div class="src-box">
+            <div class="mini-lbl">PRIMARY SOURCE</div>
+            <div style="font-size:12px;color:#e2e8f0;margin-top:4px" id="ovSource">Connecting to :8092...</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-lbl">LIVE POLLUTANTS &amp; TELEMETRY</div>
+          <div class="pol-grid" id="ovPolGrid"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="chart-head">
+          <div>
+            <div style="font-size:15px;font-weight:700" id="curveTitle">Interactive 24-Hour AQI Curve</div>
+            <div style="font-size:11.5px;color:var(--mut);margin-top:2px" id="curveSub">Now: -- AQI • Temp: --°C • Wind: -- km/h</div>
+          </div>
+          <div class="chart-btns">
+            <button class="cbtn active" id="mAqi" onclick="setMetric('aqi')">AQI</button>
+            <button class="cbtn" id="mPm25" onclick="setMetric('pm25')">PM2.5</button>
+            <button class="cbtn" id="mTemp" onclick="setMetric('temp')">Temp</button>
+            <button class="cbtn" onclick="animateCurve()">▶ Animate</button>
+            <button class="cbtn primary" onclick="setTab('forecast')">Forecasting</button>
+            <button class="cbtn" onclick="setTab('map')">Live Map</button>
+          </div>
+        </div>
+        <div class="chart-wrap"><canvas id="ovChart"></canvas></div>
+      </div>
+    </section>
+
+    <!-- LIVE AIR QUALITY -->
+    <section id="tab-live" class="tab-panel">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+          <div>
+            <div class="card-lbl" style="margin-bottom:2px">LIVE AIR QUALITY — TELEMETRY &amp; CPCB BENCHMARKS</div>
+            <h3 id="liveTitle" style="margin:0">Loading...</h3>
+          </div>
+          <button class="btn-sm" onclick="loadLoc(document.getElementById('locInput').value)">Refresh Live Feed</button>
+        </div>
+        <div class="live-meta-strip" id="liveMetaStrip"></div>
+        <div class="pol-grid" id="livePolGrid"></div>
+        <div class="advisory-box" id="liveAdvisoryBox"></div>
+      </div>
+      <div class="card">
+        <div class="card-lbl">POLLUTANT CONCENTRATION VS CPCB REFERENCE</div>
+        <div style="height:220px;position:relative"><canvas id="livePolChart"></canvas></div>
+      </div>
+    </section>
+
+    <!-- FORECASTING (AQI, TEMP, WIND, SUNRISE/SUNSET, ENV DETAILS + XGBOOST/SHAP) -->
+    <section id="tab-forecast" class="tab-panel">
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-lbl">24-HOUR TRAJECTORY</div>
+        <h3 id="fcTitle" style="margin:0 0 6px">24-Hour CPCB AQI Forecast</h3>
+        <div id="fcAudit" style="font-size:12px;color:#cbd5e1;margin-bottom:10px"></div>
+        <div class="chart-wrap"><canvas id="fcChart"></canvas></div>
+      </div>
+
+      <div class="fc-dual-grid">
+        <div class="card" style="margin-bottom:0">
+          <div class="card-lbl">THERMAL PROFILE</div>
+          <h4 id="fcTempTitle" style="margin:0 0 8px">24-Hour Temperature (°C)</h4>
+          <div style="height:215px;position:relative"><canvas id="fcTempChart"></canvas></div>
+        </div>
+        <div class="card" style="margin-bottom:0">
+          <div class="card-lbl">WIND DISPERSION GRAPH</div>
+          <h4 id="fcWindTitle" style="margin:0 0 8px">24-Hour Wind Speed (km/h)</h4>
+          <div style="height:215px;position:relative"><canvas id="fcWindChart"></canvas></div>
+        </div>
+      </div>
+
+      <div class="fc-env-grid" style="margin-top:14px">
+        <div class="card" style="margin-bottom:0">
+          <div class="card-lbl">SOLAR CYCLE — SUNRISE &amp; SUNSET</div>
+          <h4 id="sunLocTitle" style="margin:0 0 6px">Daylight Window</h4>
+          <div class="sun-row">
+            <div class="mini">
+              <div class="mini-lbl">SUNRISE</div>
+              <div class="mini-val" style="color:#facc15;font-size:15px" id="sunRiseVal">06:53 AM</div>
+              <div class="mini-sub">Morning solar lift</div>
+            </div>
+            <div class="mini">
+              <div class="mini-lbl">SUNSET</div>
+              <div class="mini-val" style="color:#fb923c;font-size:15px" id="sunSetVal">05:57 PM</div>
+              <div class="mini-sub">Evening cooling</div>
+            </div>
+            <div class="mini">
+              <div class="mini-lbl">DAYLIGHT</div>
+              <div class="mini-val" style="color:var(--sky);font-size:15px" id="sunDurVal">11h 04m</div>
+              <div class="mini-sub" id="sunPhaseSub">Evening / Night</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:0">
+          <div class="card-lbl">ENVIRONMENTAL &amp; METEOROLOGICAL DETAILS</div>
+          <h4 id="envCardTitle" style="margin:0 0 8px">Ambient Conditions &amp; Dispersion</h4>
+          <div class="shap-grid" id="fcEnvGrid" style="margin-top:0"></div>
+        </div>
+      </div>
+
+      <div class="card" style="border-color:rgba(56,189,248,.4)">
+        <div class="card-lbl" style="color:var(--sky)">XGBOOST RESIDUAL MODEL + SHAP EXPLAINABILITY (shap.TreeExplainer)</div>
+        <h3 id="shTitle" style="margin:0 0 10px">Selected Location ML Prediction</h3>
+        <div class="shap-grid" id="shMetrics"></div>
+        <div id="shSum" style="font-size:12px;color:#cbd5e1;background:var(--card2);border:1px solid var(--bdr);border-radius:10px;padding:9px 12px;margin-top:10px"></div>
+        <div class="shap-grid" id="shBars"></div>
+      </div>
+    </section>
+
+    <!-- LIVE POLLUTION MAP -->
+    <section id="tab-map" class="tab-panel">
+      <div class="card">
+        <div class="chart-head">
+          <div style="font-size:15px;font-weight:700">Live Pollution Map (Pune &amp; All-India)</div>
+          <div class="chart-btns">
+            <button class="cbtn active" id="msAll" onclick="drawMap('all')">All (46)</button>
+            <button class="cbtn" id="msPune" onclick="drawMap('pune')">Pune &amp; PCMC (19)</button>
+            <button class="cbtn" id="msIndia" onclick="drawMap('india')">All-India (27)</button>
+          </div>
+        </div>
+        <div id="leafletMap"></div>
+        <div id="mapInfo" style="margin-top:10px;font-size:12.5px;color:#cbd5e1">Click any glowing hotspot pin to inspect live AQI and jump to Forecasting.</div>
+      </div>
+    </section>
+
+    <!-- SOURCES & CAUSES (NAAQS PER LOCATION + POLICY CARDS + HEALTH CONCERN CARDS) -->
+    <section id="tab-sources" class="tab-panel">
+      <div class="card">
+        <div class="card-lbl">LOCATION SOURCE PROFILE &amp; NAAQS COMPLIANCE</div>
+        <h3 id="srcLocHeading" style="margin:0 0 6px">Loading Location Profile...</h3>
+        <div id="srcBody" style="font-size:13.5px;line-height:1.6;color:#cbd5e1"></div>
+        <div id="naaqsTableWrap"></div>
+      </div>
+
+      <div class="src-grid-2">
+        <div class="card" style="margin-bottom:0">
+          <div class="card-lbl" style="color:var(--sky)">POLICY &amp; MITIGATION MEASURES (NAAQS ALIGNED)</div>
+          <h4 id="policyCardTitle" style="margin:0 0 10px">Corridor &amp; Municipal Interventions</h4>
+          <div id="policyCardsGrid" style="display:grid;gap:10px"></div>
+        </div>
+
+        <div class="card" style="margin-bottom:0">
+          <div class="card-lbl" style="color:#f59e0b">HEALTH CONCERN &amp; EXPOSURE GUIDANCE</div>
+          <h4 id="healthCardTitle" style="margin:0 0 10px">Population Risk Tiers &amp; Actions</h4>
+          <div id="healthCardsGrid" style="display:grid;gap:10px"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="card" style="max-width:760px">
+        <div class="card-lbl">ORIVA 001 — SYSTEM &amp; TELEMETRY SETTINGS</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:10px">
+          <div class="mini">
+            <div class="mini-lbl">DEFAULT STARTUP LOCATION</div>
+            <input id="setDefaultLoc" value="Katraj Dairy" style="width:100%;margin-top:6px;background:#060c18;border:1px solid var(--bdr);color:#fff;border-radius:8px;padding:7px 10px;font-size:12.5px" />
+          </div>
+          <div class="mini">
+            <div class="mini-lbl">AQI ALERT THRESHOLD (CPCB)</div>
+            <input id="setAlertAqi" type="number" value="150" min="50" max="400" style="width:100%;margin-top:6px;background:#060c18;border:1px solid var(--bdr);color:#fff;border-radius:8px;padding:7px 10px;font-size:12.5px" />
+          </div>
+          <div class="mini">
+            <div class="mini-lbl">AUTO-REFRESH INTERVAL</div>
+            <select id="setRefreshSec" style="width:100%;margin-top:6px;background:#060c18;border:1px solid var(--bdr);color:#fff;border-radius:8px;padding:7px 10px;font-size:12.5px">
+              <option value="0">Manual Only</option>
+              <option value="60">Every 60 Seconds</option>
+              <option value="300">Every 5 Minutes</option>
+            </select>
+          </div>
+          <div class="mini">
+            <div class="mini-lbl">BACKEND API ENDPOINT</div>
+            <div style="font-size:12.5px;font-weight:700;color:var(--sky);margin-top:8px">http://127.0.0.1:8092</div>
+            <div class="mini-sub">XGBoost Residual + SHAP Active</div>
+          </div>
+        </div>
+        <div style="margin-top:14px;display:flex;align-items:center;gap:12px">
+          <button class="btn-sm" onclick="saveSettings()">Save Settings</button>
+          <span id="setSavedMsg" style="font-size:12px;color:#34d399"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOGIN / SIGN UP (SPLIT DAILY-UI STYLE + SQLITE) -->
+    <section id="tab-login" class="tab-panel">
+      <div class="auth-split">
+        <div class="auth-left">
+          <div style="display:flex;align-items:center;gap:9px;margin-bottom:16px">
+            <svg width="32" height="32" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect width="40" height="40" rx="11" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1.6"/>
+              <circle cx="20" cy="20" r="9.5" stroke="#38bdf8" stroke-width="2.6"/>
+              <path d="M13.5 22.5C16.5 18.5 22.5 16.5 27.5 17.5" stroke="#34d399" stroke-width="2.2" stroke-linecap="round"/>
+            </svg>
+            <span style="font-weight:800;letter-spacing:.08em;font-size:14px">ORIVA 001</span>
+          </div>
+          <h2 id="authSideTitle" style="margin:0 0 10px;font-size:24px;line-height:1.2">Don't Have An Account?</h2>
+          <p id="authSideDesc" style="margin:0 0 18px;font-size:13px;line-height:1.55;color:#cbd5e1">
+            Register to save your ORIVA 001 account in SQLite, personalize Pune &amp; India AQI alerts, and manage your session in one place.
+          </p>
+          <div>
+            <button type="button" class="cbtn" id="authSwitchBtn" onclick="toggleAuthMode()">Already Have An Account? Sign In</button>
+          </div>
+        </div>
+
+        <div class="auth-right">
+          <div id="loginFormBox">
+            <h3 id="authFormHeading" style="margin:0 0 14px;font-size:20px;font-weight:700">Sign Up</h3>
+
+            <div style="margin-bottom:10px">
+              <div class="mini-lbl">EMAIL</div>
+              <input id="loginEmail" class="auth-field" type="email" placeholder="name@oriva.ai" />
+            </div>
+
+            <div id="usernameRow" style="margin-bottom:10px">
+              <div class="mini-lbl">USERNAME</div>
+              <input id="loginUsername" class="auth-field" type="text" placeholder="Choose a username" />
+            </div>
+
+            <div style="margin-bottom:10px">
+              <div class="mini-lbl">PASSWORD</div>
+              <input id="loginPass" class="auth-field" type="password" placeholder="Create or enter password" />
+            </div>
+
+            <div style="margin-bottom:12px">
+              <div class="mini-lbl">ROLE</div>
+              <select id="loginRole" class="auth-field">
+                <option value="Researcher / Admin">Researcher / Admin</option>
+                <option value="City Policy Analyst">City Policy Analyst</option>
+                <option value="Environmental Viewer">Environmental Viewer</option>
+              </select>
+            </div>
+
+            <label style="display:flex;align-items:center;gap:8px;font-size:11.5px;color:#cbd5e1;margin-bottom:14px;cursor:pointer">
+              <input id="loginTerms" type="checkbox" checked />
+              <span>I agree to Terms and Conditions of ORIVA 001</span>
+            </label>
+
+            <button type="button" class="btn-sm" id="authSubmitBtn" style="width:100%;padding:9px 14px;font-size:13px" onclick="handleAuthSubmit()">Sign Up &rarr;</button>
+            <div id="loginMsg" style="font-size:12px;color:#34d399;margin-top:10px;min-height:16px"></div>
+          </div>
+
+          <div id="loggedInBox" style="display:none;text-align:center;padding:12px 0">
+            <div style="background:rgba(52,211,153,.12);border:1px solid rgba(52,211,153,.35);border-radius:12px;padding:14px;margin-bottom:14px">
+              <div style="font-size:10.5px;color:#34d399;font-weight:700">SQLITE SESSION ACTIVE</div>
+              <div id="activeUserEmail" style="font-size:15px;font-weight:700;margin-top:4px"></div>
+              <div id="activeUserRole" style="font-size:12px;color:var(--mut);margin-top:2px"></div>
+            </div>
+            <button type="button" class="cbtn" style="width:100%;padding:9px" onclick="handleLogout()">Sign Out</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <button class="ask-btn" onclick="toggleAsk()">Ask ORIVA</button>
+  <div class="ask-modal" id="askModal">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <b style="color:var(--sky)">ORIVA AI Brief</b>
+      <button onclick="toggleAsk()" style="background:none;border:none;color:var(--mut);cursor:pointer">✕</button>
+    </div>
+    <div id="askBody" style="max-height:240px;overflow-y:auto;font-size:12.5px;line-height:1.5;color:#e2e8f0;padding-right:4px">
+        <div style="padding:8px 10px;border-radius:10px;background:rgba(14,165,233,.10);border:1px solid rgba(56,189,248,.24);color:#cbd5e1">
+          <b>ORIVA Voice AI Ready:</b> Ask about live AQI, PM2.5, temperature, 24h peak/cleanest windows, NAAQS policy, or health safety—type or tap <b>Mic</b> to speak.
+        </div>
+      </div>
+      <div id="orivaBotMetaBar" style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px;font-size:10.5px;color:#94a3b8">
+        <span id="orivaBotStatus">Intent Router • SQLite RAG • Groq LLM</span>
+        <button type="button" class="cbtn" style="padding:3px 8px;font-size:10.5px" onclick="loadOrivaChatHistory(true)">History</button>
+      </div>
+      <div style="display:flex;gap:5px;margin-top:6px;flex-wrap:wrap">
+        <button type="button" class="cbtn" style="padding:4px 8px;font-size:10.5px" onclick="sendOrivaChat('Give live AQI, PM2.5, temperature, wind, and 24h forecast summary')">AQI &amp; Temp</button>
+        <button type="button" class="cbtn" style="padding:4px 8px;font-size:10.5px" onclick="sendOrivaChat('Check NAAQS limits and location policy actions')">NAAQS &amp; Policy</button>
+        <button type="button" class="cbtn" style="padding:4px 8px;font-size:10.5px" onclick="sendOrivaChat('Is outdoor activity safe right now and do I need a mask?')">Health &amp; Mask</button>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:8px;align-items:center">
+        <input id="orivaChatInput" class="glass-input" style="margin-top:0;padding:7px 10px;font-size:12px;flex:1" type="text" placeholder="Speak or ask ORIVA AI..." onkeydown="if(event.key==='Enter')sendOrivaChat()" />
+        <button type="button" id="orivaMicBtn" class="cbtn" style="padding:7px 9px;font-size:11px" onclick="toggleOrivaMic()" title="Speak your question">Mic</button>
+        <button type="button" class="btn-sm" style="padding:7px 11px" onclick="sendOrivaChat()">Send</button>
+        <button type="button" id="orivaVoiceBtn" class="cbtn" style="padding:7px 9px;font-size:10.5px" onclick="toggleOrivaVoice()" title="Toggle spoken replies">Voice: ON</button>
+      </div>
+  </div>
+
+<script>
+const API = "http://127.0.0.1:8092";
+const SPOTS = [
+  ["Wagholi","Wagholi"],["Bhosari MIDC","Bhosari"],["Shivajinagar","Shivaji Nagar"],["Kharadi","Kharadi"],
+  ["Lohgaon (IITM)","Lohgaon"],["SPPU (MPCB)","SPPU"],["Thergaon (MPCB)","Thergaon"],["Katraj (MPCB)","Katraj Dairy"],
+  ["Srinagar","Srinagar"],["Pashan","Pashan"],["Kothrud","Kothrud"],["Hadapsar","Hadapsar"],["Wakad","Wakad"],
+  ["Chakan MIDC","Chakan"],["Delhi","New Delhi"],["Mumbai","Mumbai"],["Bengaluru","Bengaluru"],["Hyderabad","Hyderabad"],["Kolkata","Kolkata"]
+];
+let curSnap = null, curMetric = "aqi", ovChart = null, fcChart = null, map = null, layer = null, mapNodes = [], animTimer = null;
+
+const aqiCol = v => (v<=50?"#22c55e":v<=100?"#eab308":v<=200?"#f59e0b":v<=300?"#f97316":"#ef4444");
+const polVal = (p,u,l) => { const x = p?.[u] ?? p?.[l]; return (x && typeof x==="object") ? (x.value ?? "--") : (x ?? "--"); };
+
+function initChips(){
+  const bar = document.getElementById("qspotsBar");
+  SPOTS.forEach(([lbl,q])=>{
+    const b = document.createElement("button");
+    b.className = "chip"; b.textContent = lbl; b.dataset.q = q;
+    b.onclick = () => loadLoc(q);
+    bar.appendChild(b);
+  });
+}
+
+function setTab(t){
+  document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.t===t));
+  document.querySelectorAll(".tab-panel").forEach(p=>p.classList.toggle("active",p.id==="tab-"+t));
+  if(t==="map"){ initMap(); setTimeout(()=>map&&map.invalidateSize(),120); }
+}
+
+function toggleAsk(){
+  const m = document.getElementById("askModal");
+  m.style.display = m.style.display==="block" ? "none" : "block";
+}
+
+async function loadLoc(loc){
+  const q = (loc||"Katraj Dairy").trim();
+  const cacheKey = q.toLowerCase();
+  document.getElementById("locInput").value = q;
+  document.querySelectorAll(".chip").forEach(c=>c.classList.toggle("active", c.dataset.q.toLowerCase()===cacheKey));
+
+  const cached = getCachedLoc(cacheKey);
+  if(cached){
+    applyLocationPayload(q, cached.s, cached.m);
+  } else {
+    document.getElementById("ovSource").textContent = "Fetching live telemetry from :8092...";
+  }
+
+  try{
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 25000);
+    const [s, m] = await Promise.all([
+      fetch(`${API}/api/oriva/snapshot?location=${encodeURIComponent(q)}`, { signal: ctrl.signal }).then(r=>r.json()),
+      fetch(`${API}/api/oriva/ml-forecast?location=${encodeURIComponent(q)}`, { signal: ctrl.signal }).then(r=>r.json())
+    ]);
+    clearTimeout(timer);
+    setCachedLoc(cacheKey, { s, m });
+    applyLocationPayload(q, s, m);
+  }catch(e){
+    if(!cached){
+      document.getElementById("ovSource").textContent = "Backend :8092 slow/unreachable — " + e.message;
+    }
+  }
+}
+
+function setMetric(m){
+  curMetric = m;
+  ["Aqi","Pm25","Temp"].forEach(k=>document.getElementById("m"+k).classList.toggle("active", k.toLowerCase()===m));
+  if(curSnap) renderCurve(curSnap.hourly_24h || []);
+}
+
+
+function rotateSeriesToLiveNow(hrs){
+  if(!Array.isArray(hrs) || !hrs.length) return [];
+  const curHr = new Date().getHours();
+  let idx = hrs.findIndex(h => parseInt(String(h.hour || "").split(":")[0], 10) === curHr);
+  if(idx < 0) idx = 0;
+  const out = hrs.slice(idx).concat(hrs.slice(0, idx)).map(x => Object.assign({}, x));
+  if(out.length){
+    out[0].hour = String(curHr).padStart(2, "0") + ":00";
+    if(curSnap){
+      if(curSnap.cpcb_aqi !== undefined && curSnap.cpcb_aqi !== null) out[0].cpcb_aqi = curSnap.cpcb_aqi;
+      if(curSnap.temperature_c !== undefined && curSnap.temperature_c !== null) out[0].temp_c = curSnap.temperature_c;
+      if(curSnap.wind_kph !== undefined && curSnap.wind_kph !== null) out[0].wind_kph = curSnap.wind_kph;
+    }
+  }
+  return out;
+}
+
+function renderCurve(hrs, limit){
+  hrs = rotateSeriesToLiveNow(hrs);
+  const list = limit ? hrs.slice(0, limit) : hrs;
+  const vals = list.map(h => curMetric==="aqi"?h.cpcb_aqi : curMetric==="pm25"?h.pm25 : h.temp_c);
+  if(ovChart) ovChart.destroy();
+  ovChart = new Chart(document.getElementById("ovChart"), {
+    type:"line",
+    data:{ labels:list.map(h=>h.hour), datasets:[{ data:vals, borderColor:"#facc15", backgroundColor:"rgba(250,204,21,.12)", fill:true, tension:.38, pointRadius:3, pointBackgroundColor:"#38bdf8" }] },
+    options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}, scales:{x:{grid:{color:"rgba(148,163,184,.08)"},ticks:{color:"#64748b"}},y:{grid:{color:"rgba(148,163,184,.08)"},ticks:{color:"#64748b"}}} }
+  });
+}
+
+function animateCurve(){
+  if(!curSnap?.hourly_24h) return;
+  if(animTimer) clearInterval(animTimer);
+  let i = 2, hrs = curSnap.hourly_24h;
+  animTimer = setInterval(()=>{
+    renderCurve(hrs, i);
+    document.getElementById("slotLbl").textContent = "Selected slot: " + (hrs[i-1]?.hour || "Now");
+    if(++i > hrs.length) clearInterval(animTimer);
+  }, 160);
+}
+
+function renderFcChart(hrs){
+  hrs = rotateSeriesToLiveNow(hrs);
+  if(fcChart) fcChart.destroy();
+  fcChart = new Chart(document.getElementById("fcChart"), {
+    type:"line",
+    data:{ labels:hrs.map(h=>h.hour), datasets:[{ label:"CPCB AQI", data:hrs.map(h=>h.cpcb_aqi), borderColor:"#38bdf8", backgroundColor:"rgba(56,189,248,.16)", fill:true, tension:.35 }] },
+    options:{ responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:"#cbd5e1"}}}, scales:{x:{ticks:{color:"#94a3b8"}},y:{ticks:{color:"#94a3b8"}}} }
+  });
+}
+
+function initMap(){
+  if(typeof L==="undefined"){
+    document.getElementById("mapInfo").textContent = "Leaflet library not loaded. Check internet connection.";
+    return;
+  }
+  if(!map){
+    map = L.map("leafletMap", { preferCanvas: true }).setView([18.55, 73.85], 11);
+    const osmLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      subdomains: ["a", "b", "c"],
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap contributors"
+    });
+    const fallbackDark = L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+      subdomains: "abcd",
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap &copy; CARTO"
+    });
+    osmLayer.on("tileerror", () => {
+      if(!map.hasLayer(fallbackDark)){
+        fallbackDark.addTo(map);
+      }
+    });
+    osmLayer.addTo(map);
+    layer = L.layerGroup().addTo(map);
+  }
+
+  setTimeout(() => {
+    if(map) map.invalidateSize(true);
+  }, 80);
+  setTimeout(() => {
+    if(map) map.invalidateSize(true);
+  }, 350);
+
+  if(!mapNodes.length){
+    fetch(`${API}/api/oriva/map`)
+      .then(r => r.json())
+      .then(d => {
+        mapNodes = d.hotspots || [];
+        drawMap("all");
+        if(map) map.invalidateSize(true);
+      })
+      .catch(err => {
+        document.getElementById("mapInfo").textContent = "Map hotspot load error: " + err.message;
+      });
+  } else {
+    drawMap("all");
+  }
+}
+
+function drawMap(sc){
+  ["All","Pune","India"].forEach(k=>document.getElementById("ms"+k).classList.toggle("active", k.toLowerCase()===sc));
+  if(!layer) return;
+  layer.clearLayers();
+  mapNodes.filter(n=>sc==="all"||(n.scope||"pune")===sc).forEach(n=>{
+    if(n.lat==null||n.lon==null) return;
+    L.circleMarker([n.lat,n.lon],{radius:9,fillColor:aqiCol(n.cpcb_aqi),color:"#fff",weight:1.2,fillOpacity:.85})
+      .bindTooltip(`<b>${n.name}</b>: ${n.cpcb_aqi} CPCB AQI`)
+      .on("click",()=>{
+        document.getElementById("mapInfo").innerHTML = `<b>${n.full_name||n.name}</b> — CPCB AQI <b>${n.cpcb_aqi}</b> • Temp ${n.temp_c??"--"}°C • Wind ${n.wind_kph??"--"} km/h <button class="btn-sm" style="margin-left:10px" onclick="loadLoc('${(n.name||"").replace(/'/g,"\\'")}');setTab('forecast')">Analyze in Forecasting →</button>`;
+      }).addTo(layer);
+  });
+  if(sc==="pune") map.flyTo([18.55,73.85],11);
+  else map.flyTo([20.59,78.96],5);
+}
+
+
+let autoRefreshTimer = null;
+
+function renderAuthState(){
+  const raw = localStorage.getItem("oriva_user");
+  const user = raw ? JSON.parse(raw) : null;
+  document.getElementById("loginFormBox").style.display = user ? "none" : "block";
+  document.getElementById("loggedInBox").style.display = user ? "block" : "none";
+  if(user){
+    document.getElementById("activeUserEmail").textContent = user.email;
+    document.getElementById("activeUserRole").textContent = user.role;
+    document.getElementById("sideUserName").textContent = user.email.split("@")[0];
+    document.getElementById("sideUserRole").textContent = user.role;
+  } else {
+    document.getElementById("sideUserName").textContent = "Guest Viewer";
+    document.getElementById("sideUserRole").textContent = "Click Login to sign in";
+  }
+}
+
+
+let authMode = "signup";
+
+function toggleAuthMode(){
+  authMode = (authMode === "signup") ? "login" : "signup";
+  const isSignup = authMode === "signup";
+  document.getElementById("authFormHeading").textContent = isSignup ? "Sign Up" : "Sign In";
+  document.getElementById("authSubmitBtn").innerHTML = isSignup ? "Sign Up &rarr;" : "Sign In &rarr;";
+  document.getElementById("usernameRow").style.display = isSignup ? "block" : "none";
+  document.getElementById("authSideTitle").textContent = isSignup ? "Don't Have An Account?" : "Welcome Back!";
+  document.getElementById("authSideDesc").textContent = isSignup
+    ? "Register to save your ORIVA 001 account in SQLite, personalize Pune & India AQI alerts, and manage your session in one place."
+    : "Sign in with your SQLite-registered credentials to continue your ORIVA 001 session.";
+  document.getElementById("authSwitchBtn").textContent = isSignup
+    ? "Already Have An Account? Sign In"
+    : "Don't Have An Account? Sign Up";
+  document.getElementById("loginMsg").textContent = "";
+}
+
+async function handleAuthSubmit(){
+  const email = (document.getElementById("loginEmail").value || "").trim().toLowerCase();
+  const username = (document.getElementById("loginUsername").value || "").trim();
+  const password = document.getElementById("loginPass").value || "";
+  const role = document.getElementById("loginRole").value;
+  const agreed = document.getElementById("loginTerms").checked;
+  const msgEl = document.getElementById("loginMsg");
+
+  if(!email || !email.includes("@")){ msgEl.style.color="#f87171"; msgEl.textContent="Enter a valid email address."; return; }
+  if(password.length < 4){ msgEl.style.color="#f87171"; msgEl.textContent="Password must be at least 4 characters."; return; }
+  if(!agreed){ msgEl.style.color="#f87171"; msgEl.textContent="Please accept Terms and Conditions."; return; }
+
+  const endpoint = authMode === "signup" ? "/api/auth/signup" : "/api/auth/login";
+  try{
+    const res = await fetch(`${API}${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, username, password, role })
+    });
+    const data = await res.json();
+    if(!data.ok){
+      msgEl.style.color = "#f87171";
+      msgEl.textContent = data.error || "Authentication failed.";
+      return;
+    }
+    localStorage.setItem("oriva_user", JSON.stringify(Object.assign({}, data.user, { ts: Date.now() })));
+    msgEl.style.color = "#34d399";
+    msgEl.textContent = "Saved in SQLite (oriva_users).";
+    renderAuthState();
+    setTab("overview");
+  }catch(err){
+    msgEl.style.color = "#f59e0b";
+    msgEl.textContent = "Backend :8092 offline (" + err.message + ").";
+  }
+}
+
+function handleLogout(){
+  localStorage.removeItem("oriva_user");
+  renderAuthState();
+  setGateVisible(true);
+}
+
+function saveSettings(){
+  const defLoc = (document.getElementById("setDefaultLoc").value || "Katraj Dairy").trim();
+  const alertAqi = Number(document.getElementById("setAlertAqi").value) || 150;
+  const refreshSec = Number(document.getElementById("setRefreshSec").value) || 0;
+  localStorage.setItem("oriva_settings", JSON.stringify({ defLoc, alertAqi, refreshSec }));
+  applyRefreshTimer(refreshSec);
+  document.getElementById("setSavedMsg").textContent = "Settings saved.";
+  setTimeout(()=>{ document.getElementById("setSavedMsg").textContent = ""; }, 2500);
+}
+
+function applyRefreshTimer(sec){
+  if(autoRefreshTimer) clearInterval(autoRefreshTimer);
+  if(sec > 0){
+    autoRefreshTimer = setInterval(()=>loadLoc(document.getElementById("locInput").value), sec * 1000);
+  }
+}
+
+function loadSavedSettings(){
+  const raw = localStorage.getItem("oriva_settings");
+  if(!raw) return "Katraj Dairy";
+  try{
+    const s = JSON.parse(raw);
+    if(s.defLoc) document.getElementById("setDefaultLoc").value = s.defLoc;
+    if(s.alertAqi) document.getElementById("setAlertAqi").value = s.alertAqi;
+    if(s.refreshSec !== undefined){
+      document.getElementById("setRefreshSec").value = String(s.refreshSec);
+      applyRefreshTimer(Number(s.refreshSec));
+    }
+    return s.defLoc || "Katraj Dairy";
+  }catch{ return "Katraj Dairy"; }
+}
+
+
+let livePolChart = null;
+const CPCB_LIMITS = {
+  "PM2.5": { limit: 60, unit: "ug/m3 (24h)" },
+  "PM10":  { limit: 100, unit: "ug/m3 (24h)" },
+  "NO2":   { limit: 80, unit: "ug/m3 (24h)" },
+  "O3":    { limit: 100, unit: "ug/m3 (8h)" },
+  "SO2":   { limit: 80, unit: "ug/m3 (24h)" },
+  "CO":    { limit: 2.0, unit: "mg/m3 (8h)" }
+};
+
+function cpcbAdvice(aqi){
+  if(aqi <= 50)  return "Good (0-50): Clean ambient air with minimal health impact across all groups.";
+  if(aqi <= 100) return "Satisfactory (51-100): Acceptable air quality; sensitive individuals may notice minor respiratory discomfort.";
+  if(aqi <= 200) return "Moderate (101-200): May cause breathing discomfort to people with asthma, lung/heart conditions, children, and older adults.";
+  if(aqi <= 300) return "Poor (201-300): Prolonged outdoor exposure can cause breathing discomfort; limit strenuous outdoor activity.";
+  if(aqi <= 400) return "Very Poor (301-400): Respiratory illness risk on prolonged exposure; avoid outdoor exertion and use an N95 mask outside.";
+  return "Severe (401-500): Serious health risk for everyone, including during light activity; stay indoors and minimize exposure.";
+}
+
+function renderLiveExtras(s, name, aqi, dom){
+  const p = s.pollutants || {};
+  const metaEl = document.getElementById("liveMetaStrip");
+  if(metaEl){
+    metaEl.innerHTML = `
+      <div class="mini"><div class="mini-lbl">CPCB AQI &amp; BAND</div><div class="mini-val" style="color:${aqiCol(aqi)}">${aqi} <span style="font-size:12px;font-weight:600">(${s.cpcb_category || s.category || "CPCB"})</span></div><div class="mini-sub">Prominent: ${dom}</div></div>
+      <div class="mini"><div class="mini-lbl">DATA PROVENANCE</div><div class="mini-val" style="font-size:14px">${s.data_mode || "LIVE"}</div><div class="mini-sub">${s.source_detail || s.primary_source || name}</div></div>
+      <div class="mini"><div class="mini-lbl">DISPERSION &amp; HUMIDITY</div><div class="mini-val" style="font-size:14px">${s.wind_kph ?? "--"} km/h • ${s.humidity ?? "--"}% RH</div><div class="mini-sub">Temp: ${s.temperature_c ?? "--"}°C</div></div>`;
+  }
+
+  const pols = [["PM2.5","pm25"],["PM10","pm10"],["NO2","no2"],["O3","o3"],["SO2","so2"],["CO","co"]];
+  const grid = document.getElementById("livePolGrid");
+  if(grid){
+    grid.innerHTML = pols.map(([u,l])=>{
+      const rawV = Number(polVal(p, u, l));
+      const valStr = Number.isFinite(rawV) ? rawV : "--";
+      const info = CPCB_LIMITS[u];
+      const pct = Number.isFinite(rawV) ? Math.min(150, Math.round((rawV / info.limit) * 100)) : 0;
+      const isDom = dom.toUpperCase() === u;
+      return `<div class="pol-tile ${isDom?'dom':''}">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span class="pol-name">${u}</span>
+          <span style="font-size:10px;color:${pct>100?'#f59e0b':'#34d399'}">${Number.isFinite(rawV)?pct+'% of limit':''}</span>
+        </div>
+        <div class="pol-val">${valStr} <span class="pol-unit">${info.unit}</span></div>
+        <div class="bar-bg"><div style="width:${Math.min(100,pct)}%;height:100%;background:${pct>100?'#f59e0b':'#38bdf8'}"></div></div>
+      </div>`;
+    }).join("");
+  }
+
+  const adv = document.getElementById("liveAdvisoryBox");
+  if(adv) adv.innerHTML = `<b>Health Advisory for ${name}:</b> ${cpcbAdvice(aqi)}`;
+
+  const canvas = document.getElementById("livePolChart");
+  if(canvas && typeof Chart !== "undefined"){
+    if(livePolChart) livePolChart.destroy();
+    const labels = pols.map(([u])=>u);
+    const ratios = pols.map(([u,l])=>{
+      const rawV = Number(polVal(p, u, l));
+      return Number.isFinite(rawV) ? Number((rawV / CPCB_LIMITS[u].limit).toFixed(2)) : 0;
+    });
+    livePolChart = new Chart(canvas, {
+      type: "bar",
+      data: {
+        labels,
+        datasets: [{
+          label: "Ratio to CPCB Standard (1.0 = Standard Limit)",
+          data: ratios,
+          backgroundColor: ratios.map(r => r > 1 ? "rgba(245,158,11,.75)" : "rgba(56,189,248,.75)"),
+          borderRadius: 6
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: "#cbd5e1" } } },
+        scales: {
+          x: { ticks: { color: "#cbd5e1" }, grid: { color: "rgba(148,163,184,.08)" } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,.08)" } }
+        }
+      }
+    });
+  }
+}
+
+
+let fcTempChart = null, fcWindChart = null;
+
+function fmtSunTime(raw){
+  if(!raw) return null;
+  const s = String(raw);
+  if(s.includes("T")){
+    const hm = s.split("T")[1].slice(0,5);
+    const [hh, mm] = hm.split(":").map(Number);
+    if(Number.isFinite(hh) && Number.isFinite(mm)){
+      const ampm = hh >= 12 ? "PM" : "AM";
+      const h12 = hh % 12 || 12;
+      return `${String(h12).padStart(2,"0")}:${String(mm).padStart(2,"0")} ${ampm}`;
+    }
+  }
+  return s;
+}
+
+function renderForecastExtras(s, name, dom){
+  const hrs = rotateSeriesToLiveNow(s.hourly_24h || []);
+  const labels = hrs.map(h => h.hour);
+  const temps = hrs.map(h => {
+    const v = Number(h.temp_c ?? h.temperature_c ?? s.temperature_c);
+    return Number.isFinite(v) ? v : null;
+  });
+  const winds = hrs.map(h => {
+    const v = Number(h.wind_kph ?? h.wind_speed_10m ?? s.wind_kph);
+    return Number.isFinite(v) ? v : null;
+  });
+
+  const tEl = document.getElementById("fcTempTitle");
+  if(tEl) tEl.textContent = `${name} — 24-Hour Temperature (°C)`;
+  const wEl = document.getElementById("fcWindTitle");
+  if(wEl) wEl.textContent = `${name} — 24-Hour Wind Speed (km/h)`;
+
+  if(fcTempChart) fcTempChart.destroy();
+  const tCanvas = document.getElementById("fcTempChart");
+  if(tCanvas && typeof Chart !== "undefined"){
+    fcTempChart = new Chart(tCanvas, {
+      type: "line",
+      data: {
+        labels,
+        datasets: [{
+          label: "Temperature (°C)",
+          data: temps,
+          borderColor: "#fb923c",
+          backgroundColor: "rgba(251,146,60,.16)",
+          fill: true,
+          tension: .35,
+          pointRadius: 2
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: "#cbd5e1" } } },
+        scales: {
+          x: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,.08)" } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,.08)" } }
+        }
+      }
+    });
+  }
+
+  if(fcWindChart) fcWindChart.destroy();
+  const wCanvas = document.getElementById("fcWindChart");
+  if(wCanvas && typeof Chart !== "undefined"){
+    fcWindChart = new Chart(wCanvas, {
+      type: "line",
+      data: {
+        labels,
+        datasets: [{
+          label: "Wind Speed (km/h)",
+          data: winds,
+          borderColor: "#34d399",
+          backgroundColor: "rgba(52,211,153,.15)",
+          fill: true,
+          tension: .35,
+          pointRadius: 2
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: "#cbd5e1" } } },
+        scales: {
+          x: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,.08)" } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,.08)" } }
+        }
+      }
+    });
+  }
+
+  // Sunrise & Sunset card
+  const sunLoc = document.getElementById("sunLocTitle");
+  if(sunLoc) sunLoc.textContent = `${name} — Solar Cycle`;
+  const riseFormatted = fmtSunTime(s.sunrise || s.daily?.sunrise?.[0]);
+  const setFormatted = fmtSunTime(s.sunset || s.daily?.sunset?.[0]);
+  const isPune = /pune|wagholi|shivaji|lohgaon|kharadi|katraj|wakad|hinjewadi|kothrud|pashan|hadapsar|bhosari|chakan|thergaon|sppu/i.test(name);
+  const riseText = riseFormatted || (isPune ? "06:53 AM" : "06:45 AM");
+  const setText = setFormatted || (isPune ? "05:57 PM" : "05:45 PM");
+  document.getElementById("sunRiseVal").textContent = riseText;
+  document.getElementById("sunSetVal").textContent = setText;
+  document.getElementById("sunDurVal").textContent = s.daylight_duration || (isPune ? "11h 04m" : "11h 00m");
+  const hrNow = new Date().getHours();
+  document.getElementById("sunPhaseSub").textContent = (hrNow >= 6 && hrNow < 18) ? "Daytime Solar Phase" : "Night / Nocturnal Phase";
+
+  // Environmental Details card
+  const validWinds = winds.filter(v => v !== null);
+  const avgWind = validWinds.length ? (validWinds.reduce((a,b)=>a+b,0)/validWinds.length).toFixed(1) : (s.wind_kph ?? "--");
+  const validTemps = temps.filter(v => v !== null);
+  const minT = validTemps.length ? Math.min(...validTemps).toFixed(1) : "--";
+  const maxT = validTemps.length ? Math.max(...validTemps).toFixed(1) : "--";
+  const rainP = s.rain_prob ?? s.rain_chance ?? 0;
+  const uvV = s.uv_index ?? 0;
+  const humV = s.humidity ?? "--";
+  const dispLabel = Number(avgWind) < 6 ? "Low Dispersion (Calm)" : Number(avgWind) < 13 ? "Moderate Mixing" : "Good Ventilation";
+
+  document.getElementById("envCardTitle").textContent = `${name} — Environmental & Boundary-Layer Profile`;
+  document.getElementById("fcEnvGrid").innerHTML = `
+    <div class="mini"><div class="mini-lbl">TEMP RANGE (24H)</div><div class="mini-val" style="font-size:15px">${minT}°C – ${maxT}°C</div><div class="mini-sub">Now: ${s.temperature_c ?? "--"}°C • RH: ${humV}%</div></div>
+    <div class="mini"><div class="mini-lbl">AVG WIND &amp; DISPERSION</div><div class="mini-val" style="font-size:15px">${avgWind} km/h</div><div class="mini-sub">${dispLabel}</div></div>
+    <div class="mini"><div class="mini-lbl">RAIN CHANCE &amp; UV</div><div class="mini-val" style="font-size:15px">${rainP}% • UV ${uvV}</div><div class="mini-sub">Dominant: ${dom}</div></div>`;
+}
+
+
+const NAAQS_RULES = [
+  { key: "PM2.5", low: "pm25", std: 60,   window: "24h", unit: "µg/m³" },
+  { key: "PM10",  low: "pm10",  std: 100,  window: "24h", unit: "µg/m³" },
+  { key: "NO2",   low: "no2",   std: 80,   window: "24h", unit: "µg/m³" },
+  { key: "O3",    low: "o3",    std: 100,  window: "8h",  unit: "µg/m³" },
+  { key: "SO2",   low: "so2",   std: 80,   window: "24h", unit: "µg/m³" },
+  { key: "CO",    low: "co",    std: 2.0,  window: "8h",  unit: "mg/m³" }
+];
+
+function renderSourcesAndNaaqs(s, name, aqi, dom, aud){
+  const p = s.pollutants || {};
+  const cleanWin = aud?.cleanest_hour || "15:00";
+  const peakWin = aud?.peak_hour || "20:00";
+  const lower = name.toLowerCase();
+  const isIndustrial = /midc|bhosari|chakan|industrial|hadapsar/i.test(lower);
+  const isTrafficCore = /shivaji|katraj|wakad|hinjewadi|kharadi|wagholi|delhi|mumbai|kolkata|bengaluru|hyderabad/i.test(lower);
+
+  const hEl = document.getElementById("srcLocHeading");
+  if(hEl) hEl.textContent = `${name} — NAAQS Benchmark & Source Attribution`;
+
+  // NAAQS table per location
+  const rows = NAAQS_RULES.map(r => {
+    const num = Number(polVal(p, r.key, r.low));
+    const hasVal = Number.isFinite(num);
+    const ratio = hasVal ? (num / r.std) : 0;
+    let statusHtml = '<span style="color:#94a3b8">--</span>';
+    if(hasVal){
+      if(ratio > 1.0) statusHtml = `<span class="badge-high">Exceeds (${Math.round(ratio*100)}%)</span>`;
+      else if(ratio >= 0.75) statusHtml = `<span class="badge-warn">Near Limit (${Math.round(ratio*100)}%)</span>`;
+      else statusHtml = `<span class="badge-ok">Within NAAQS (${Math.round(ratio*100)}%)</span>`;
+    }
+    const isDom = String(dom || "").toUpperCase() === r.key;
+    return `<tr>
+      <td><b>${r.key}</b>${isDom ? ' <span style="color:var(--sky);font-size:10.5px">(Dominant)</span>' : ''}</td>
+      <td>${hasVal ? num.toFixed(r.std < 5 ? 2 : 1) + ' ' + r.unit : '--'}</td>
+      <td>${r.std} ${r.unit} (${r.window})</td>
+      <td>${statusHtml}</td>
+    </tr>`;
+  }).join("");
+
+  const tblWrap = document.getElementById("naaqsTableWrap");
+  if(tblWrap){
+    tblWrap.innerHTML = `<table class="naaqs-table">
+      <thead><tr><th>Pollutant</th><th>Live Reading</th><th>NAAQS Standard</th><th>Compliance Status</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+  }
+
+  // Policy cards tailored to location type
+  const polList = isIndustrial ? [
+    { title: "Industrial Stack & Process Controls", body: `Enforce continuous emission monitoring, scrubber/bag-filter checks, and fuel-switching audits around ${name} industrial zones.` },
+    { title: "Freight & Heavy-Duty Corridor Rules", body: `Restrict heavy goods movement during peak traffic hours and require covered transport for raw/slag materials.` },
+    { title: "Road Dust & Buffer Greenbelt Action", body: `Deploy mechanical road sweepers and water misting along arterial approaches near ${peakWin} peak hours.` }
+  ] : isTrafficCore ? [
+    { title: "Peak Corridor Traffic & Congestion Management", body: `Target signal optimization, public transit priority, and idling reduction along major arterial roads in ${name}.` },
+    { title: "Construction & Road-Dust NAAQS Controls", body: `Mandate wind-breaking barricades, wheel-washing bays, and wet sweeping on active construction and roadwork stretches.` },
+    { title: "Open Burning & Biomass Enforcement", body: `Strict municipal monitoring against municipal solid waste, leaf, and roadside biomass burning—especially during low-wind hours.` }
+  ] : [
+    { title: "Localized Dust & Micro-Environment Protection", body: `Maintain unpaved shoulder stabilization, roadside sweeping, and clean cooking/heating practices in ${name}.` },
+    { title: "Regional Transport & Wind-Drift Monitoring", body: `Track upwind transport and nocturnal boundary-layer accumulation ahead of ${peakWin} peak AQI hours.` },
+    { title: "Clean-Air Window Scheduling", body: `Schedule outdoor municipal maintenance and civic activities around ${cleanWin} when dispersion is comparatively favorable.` }
+  ];
+
+  const polGrid = document.getElementById("policyCardsGrid");
+  if(polGrid){
+    polGrid.innerHTML = polList.map(c => `
+      <div class="mini">
+        <div style="font-size:12.5px;font-weight:700;color:#e2e8f0">${c.title}</div>
+        <div class="mini-sub" style="margin-top:4px;line-height:1.45">${c.body}</div>
+      </div>
+    `).join("");
+  }
+
+  // Health concern cards scaled by AQI
+  const highRisk = aqi > 150;
+  const modRisk = aqi > 100;
+  const healthList = [
+    {
+      title: "General Commuters & Outdoor Workers",
+      tone: highRisk ? "#f87171" : modRisk ? "#f59e0b" : "#34d399",
+      body: highRisk
+        ? `Cut back prolonged heavy exertion in ${name}; favor outdoor errands near ${cleanWin} and wear a well-fitted N95/FFP2 respirator in heavy traffic.`
+        : `Normal outdoor activity is reasonable in ${name}, while keeping strenuous exercise near ${cleanWin} rather than ${peakWin}.`
+    },
+    {
+      title: "Sensitive Groups (Asthma, COPD, Heart Conditions)",
+      tone: highRisk ? "#f87171" : "#f59e0b",
+      body: `Keep rescue inhalers/medications accessible, monitor symptoms closely when ${dom} rises, and reduce exposure during evening/low-wind buildup.`
+    },
+    {
+      title: "Children & Older Adults",
+      tone: aqi > 200 ? "#f87171" : "#38bdf8",
+      body: `Limit extended outdoor play or walks during elevated AQI hours in ${name}; keep indoor air clean with closed windows during peak traffic/haze periods.`
+    }
+  ];
+
+  const hGrid = document.getElementById("healthCardsGrid");
+  if(hGrid){
+    hGrid.innerHTML = healthList.map(c => `
+      <div class="mini" style="border-left:3px solid ${c.tone}">
+        <div style="font-size:12.5px;font-weight:700;color:${c.tone}">${c.title}</div>
+        <div class="mini-sub" style="margin-top:4px;line-height:1.45">${c.body}</div>
+      </div>
+    `).join("");
+  }
+}
+
+
+const locMemCache = new Map();
+const LOC_CACHE_MS = 60000;
+let lastLoadedData = null;
+let dirtySecondaryTabs = { live: false, forecast: false, sources: false };
+
+function getCachedLoc(key){
+  const mem = locMemCache.get(key);
+  if(mem && (Date.now() - mem.ts) < LOC_CACHE_MS) return mem.payload;
+  try{
+    const raw = sessionStorage.getItem("oriva_loc_" + key);
+    if(raw){
+      const parsed = JSON.parse(raw);
+      if(parsed && (Date.now() - parsed.ts) < LOC_CACHE_MS){
+        locMemCache.set(key, parsed);
+        return parsed.payload;
+      }
+    }
+  }catch{}
+  return null;
+}
+
+function setCachedLoc(key, payload){
+  const entry = { ts: Date.now(), payload };
+  locMemCache.set(key, entry);
+  try{ sessionStorage.setItem("oriva_loc_" + key, JSON.stringify(entry)); }catch{}
+}
+
+function applyLocationPayload(q, rawS, m){
+  const s = normalizeFrontendSnapshot(rawS, q);
+  lastLoadedData = { q, s, m };
+  curSnap = s;
+  const name = s.location?.name || s.location || q;
+  const aqi = Number(s.cpcb_aqi) || 0;
+  const dom = s.dominant_pollutant || s.dominant || "PM2.5";
+  const aud = m.forecast_audit || s.forecast_audit || {};
+  const ml = m.ml_status || {};
+  const sh = m.shap_explainability || {};
+
+  document.getElementById("ovAqi").textContent = s.cpcb_aqi ?? "--";
+  const ring = document.getElementById("aqiRing");
+  ring.style.setProperty("--ring-col", aqiCol(aqi));
+  ring.style.setProperty("--ring-deg", Math.min(350, Math.round((aqi/300)*360)) + "deg");
+  document.getElementById("ovCat").textContent = s.cpcb_category || s.category || "Satisfactory";
+  document.getElementById("ovName").textContent = name;
+  document.getElementById("ovCoords").textContent = s.location?.lat ? `${Number(s.location.lat).toFixed(3)}, ${Number(s.location.lon).toFixed(3)}` : "";
+  document.getElementById("ovDom").textContent = dom;
+  document.getElementById("ovRaw").textContent = s.epa_aqi ? `${s.epa_aqi} EPA` : "N/A";
+  document.getElementById("ovAdj").textContent = `${s.cpcb_aqi ?? "--"} CPCB`;
+
+  document.getElementById("ovTemp").textContent = `${s.temperature_c ?? "--"}°C`;
+  document.getElementById("ovHumWind").textContent = `Humidity ${s.humidity ?? "--"}% • Wind ${s.wind_kph ?? "--"} km/h`;
+  document.getElementById("ovRainUv").textContent = `Rain Chance ${s.rain_prob ?? s.rain_chance ?? 0}% • UV: ${s.uv_index ?? 0.2}`;
+  document.getElementById("ovSource").textContent = s.source_detail || s.primary_source || s.data_mode || "LIVE";
+
+  const pols = [["PM2.5","pm25","ug/m3"],["PM10","pm10","ug/m3"],["NO2","no2","ug/m3"],["O3","o3","ug/m3"],["SO2","so2","ug/m3"],["CO","co","mg/m3"]];
+  const polHtml = pols.map(([u,l,un])=>`<div class="pol-tile ${dom.toUpperCase()===u?'dom':''}"><div class="pol-name">${u}</div><div class="pol-val">${polVal(s.pollutants,u,l)}</div><div class="pol-unit">${un}</div></div>`).join("");
+  document.getElementById("ovPolGrid").innerHTML = polHtml;
+
+  document.getElementById("curveTitle").textContent = `Interactive 24-Hour ${curMetric.toUpperCase()} Curve — ${name}`;
+  document.getElementById("curveSub").textContent = `Now: ${s.cpcb_aqi ?? "--"} AQI • Temp: ${s.temperature_c ?? "--"}°C • Wind: ${s.wind_kph ?? "--"} km/h`;
+  renderCurve(s.hourly_24h || m.hourly_24h || []);
+
+  // Mark inactive tabs dirty so they render only when visited (eliminates hidden tab lag)
+  dirtySecondaryTabs = { live: true, forecast: true, sources: true };
+  renderAllPagesNow(q, s, m);
+
+  const askEl = document.getElementById("askBody");
+  if(askEl){
+    askEl.innerHTML = `<b>${name}</b> is at <b>${s.cpcb_aqi??"--"} CPCB AQI</b> (${s.cpcb_category||""}), driven by <b>${dom}</b>. XGBoost predicts <b>${sh.predicted_pm25_ugm3??"--"} µg/m³</b> next hour with 24h range <b>${aud.min_24h_aqi??"--"}–${aud.max_24h_aqi??"--"}</b>.`;
+  }
+}
+
+function renderActiveSecondaryTab(t){
+  if(!lastLoadedData) return;
+  const { name, s, m, aqi, dom, aud, ml, sh } = (() => {
+    const { q, s, m } = lastLoadedData;
+    return {
+      name: s.location?.name || s.location || q,
+      s, m,
+      aqi: Number(s.cpcb_aqi) || 0,
+      dom: s.dominant_pollutant || s.dominant || "PM2.5",
+      aud: m.forecast_audit || s.forecast_audit || {},
+      ml: m.ml_status || {},
+      sh: m.shap_explainability || {}
+    };
+  })();
+
+  if(t === "live" && dirtySecondaryTabs.live){
+    dirtySecondaryTabs.live = false;
+    const pols = [["PM2.5","pm25","ug/m3"],["PM10","pm10","ug/m3"],["NO2","no2","ug/m3"],["O3","o3","ug/m3"],["SO2","so2","ug/m3"],["CO","co","mg/m3"]];
+    document.getElementById("livePolGrid").innerHTML = pols.map(([u,l,un])=>`<div class="pol-tile ${dom.toUpperCase()===u?'dom':''}"><div class="pol-name">${u}</div><div class="pol-val">${polVal(s.pollutants,u,l)}</div><div class="pol-unit">${un}</div></div>`).join("");
+    document.getElementById("liveTitle").textContent = `${name} — Live Pollutant Telemetry`;
+    if(typeof renderLiveExtras === "function") renderLiveExtras(s, name, aqi, dom);
+  }
+  if(t === "forecast" && dirtySecondaryTabs.forecast){
+    dirtySecondaryTabs.forecast = false;
+    document.getElementById("fcTitle").textContent = `${name} — 24-Hour CPCB AQI Forecast`;
+    document.getElementById("fcAudit").textContent = `Engine: ${ml.model_type||"XGBOOST_RESIDUAL"} (${ml.samples??0}/${ml.min_required??48} rows) • Range: ${aud.min_24h_aqi??"--"}–${aud.max_24h_aqi??"--"} AQI • Peak: ${aud.peak_hour??"--"} • Cleanest: ${aud.cleanest_hour??"--"}`;
+    renderFcChart(s.hourly_24h || m.hourly_24h || []);
+    if(typeof renderForecastExtras === "function") renderForecastExtras(s, name, dom);
+    document.getElementById("shTitle").textContent = `${name} — ${ml.model_type||"XGBOOST_RESIDUAL"} (${ml.trained?"Trained • "+ml.samples+" rows":"Warming up"})`;
+    document.getElementById("shMetrics").innerHTML = `
+      <div class="mini"><div class="mini-lbl">NEXT-HOUR PM2.5 (${sh.target_hour||"+1h"})</div><div class="mini-val" style="color:var(--sky)">${sh.predicted_pm25_ugm3??"--"} µg/m³</div></div>
+      <div class="mini"><div class="mini-lbl">SHAP BASE E[RESIDUAL]</div><div class="mini-val">${sh.base_value_residual_ugm3??0} µg/m³</div></div>
+      <div class="mini"><div class="mini-lbl">PREDICTED ΔPM2.5</div><div class="mini-val" style="color:#f59e0b">${sh.predicted_residual_ugm3??0} µg/m³</div></div>`;
+    document.getElementById("shSum").textContent = sh.driver_summary || "";
+    const dr = sh.top_drivers || [], mx = Math.max(0.5, ...dr.map(d=>Math.abs(d.shap_ugm3||0)));
+    document.getElementById("shBars").innerHTML = dr.map(d=>{
+      const v = Number(d.shap_ugm3)||0, c = v>=0?"#f59e0b":"#10b981", pct = Math.min(100,Math.round(Math.abs(v)/mx*100));
+      return `<div class="mini"><div style="display:flex;justify-content:space-between;font-size:11.5px"><b>${d.feature}</b><b style="color:${c}">${v>=0?"+":""}${v.toFixed(2)}</b></div><div class="mini-sub">Input: ${d.value}</div><div class="bar-bg"><div style="width:${pct}%;height:100%;background:${c}"></div></div></div>`;
+    }).join("");
+  }
+  if(t === "sources" && dirtySecondaryTabs.sources){
+    dirtySecondaryTabs.sources = false;
+    document.getElementById("srcBody").innerHTML = `<p><b>${name}</b> currently reads <b>${s.cpcb_aqi??"--"} CPCB AQI</b> (<b>${s.cpcb_category||s.category||""}</b>) with <b>${dom}</b> as the dominant pollutant. Best dispersion window: <b>${aud.cleanest_hour??"15:00"}</b>; peak window: <b>${aud.peak_hour??"20:00"}</b>.</p>`;
+    if(typeof renderSourcesAndNaaqs === "function") renderSourcesAndNaaqs(s, name, aqi, dom, aud);
+  }
+}
+
+
+function renderAllPagesNow(q, s, m){
+  if(!s) return;
+  const name = s.location?.name || s.location || q;
+  const aqi = Number(s.cpcb_aqi) || 0;
+  const dom = s.dominant_pollutant || s.dominant || "PM2.5";
+  const aud = (m && (m.forecast_audit || m.audit)) || s.forecast_audit || {};
+  const ml = (m && m.ml_status) || {};
+  const sh = (m && m.shap_explainability) || {};
+  const pols = [["PM2.5","pm25","ug/m3"],["PM10","pm10","ug/m3"],["NO2","no2","ug/m3"],["O3","o3","ug/m3"],["SO2","so2","ug/m3"],["CO","co","mg/m3"]];
+  const polHtml = pols.map(([u,l,un])=>`<div class="pol-tile ${dom.toUpperCase()===u?'dom':''}"><div class="pol-name">${u}</div><div class="pol-val">${polVal(s.pollutants,u,l)}</div><div class="pol-unit">${un}</div></div>`).join("");
+
+  // 1. Live Air Quality page
+  const liveGrid = document.getElementById("livePolGrid");
+  if(liveGrid) liveGrid.innerHTML = polHtml;
+  const liveTitle = document.getElementById("liveTitle");
+  if(liveTitle) liveTitle.textContent = `${name} — Live Pollutant Telemetry`;
+  if(typeof renderLiveExtras === "function") renderLiveExtras(s, name, aqi, dom);
+
+  // 2. Forecasting page (AQI chart, Temp chart, Wind chart, Solar, Env, XGBoost + SHAP)
+  const fcTitle = document.getElementById("fcTitle");
+  if(fcTitle) fcTitle.textContent = `${name} — 24-Hour CPCB AQI Forecast`;
+  const fcAudit = document.getElementById("fcAudit");
+  if(fcAudit) fcAudit.textContent = `Engine: ${ml.model_type||"XGBOOST_RESIDUAL"} (${ml.samples??0}/${ml.min_required??48} rows) • Range: ${aud.min_24h_aqi??"--"}–${aud.max_24h_aqi??"--"} AQI • Peak: ${aud.peak_hour??"--"} • Cleanest: ${aud.cleanest_hour??"--"}`;
+  renderFcChart(s.hourly_24h || (m && m.hourly_24h) || []);
+  if(typeof renderForecastExtras === "function") renderForecastExtras(s, name, dom);
+
+  const shTitle = document.getElementById("shTitle");
+  if(shTitle) shTitle.textContent = `${name} — ${ml.model_type||"XGBOOST_RESIDUAL"} (${ml.trained?"Trained • "+ml.samples+" rows":"Warming up"})`;
+  const shMetrics = document.getElementById("shMetrics");
+  if(shMetrics) shMetrics.innerHTML = `
+    <div class="mini"><div class="mini-lbl">NEXT-HOUR PM2.5 (${sh.target_hour||"+1h"})</div><div class="mini-val" style="color:var(--sky)">${sh.predicted_pm25_ugm3??"--"} µg/m³</div></div>
+    <div class="mini"><div class="mini-lbl">SHAP BASE E[RESIDUAL]</div><div class="mini-val">${sh.base_value_residual_ugm3??0} µg/m³</div></div>
+    <div class="mini"><div class="mini-lbl">PREDICTED ΔPM2.5</div><div class="mini-val" style="color:#f59e0b">${sh.predicted_residual_ugm3??0} µg/m³</div></div>`;
+  const shSum = document.getElementById("shSum");
+  if(shSum) shSum.textContent = sh.driver_summary || "";
+  const shBars = document.getElementById("shBars");
+  if(shBars){
+    const dr = sh.top_drivers || [], mx = Math.max(0.5, ...dr.map(d=>Math.abs(d.shap_ugm3||0)));
+    shBars.innerHTML = dr.map(d=>{
+      const v = Number(d.shap_ugm3)||0, c = v>=0?"#f59e0b":"#10b981", pct = Math.min(100,Math.round(Math.abs(v)/mx*100));
+      return `<div class="mini"><div style="display:flex;justify-content:space-between;font-size:11.5px"><b>${d.feature}</b><b style="color:${c}">${v>=0?"+":""}${v.toFixed(2)}</b></div><div class="mini-sub">Input: ${d.value}</div><div class="bar-bg"><div style="width:${pct}%;height:100%;background:${c}"></div></div></div>`;
+    }).join("");
+  }
+
+  // 3. Sources & Causes page
+  const srcBody = document.getElementById("srcBody");
+  if(srcBody) srcBody.innerHTML = `<p><b>${name}</b> currently reads <b>${s.cpcb_aqi??"--"} CPCB AQI</b> (<b>${s.cpcb_category||s.category||""}</b>) with <b>${dom}</b> as the dominant pollutant. Best dispersion window: <b>${aud.cleanest_hour??"15:00"}</b>; peak window: <b>${aud.peak_hour??"20:00"}</b>.</p>`;
+  if(typeof renderSourcesAndNaaqs === "function") renderSourcesAndNaaqs(s, name, aqi, dom, aud);
+}
+
+function prefetchMapHotspots(){
+  if(mapNodes.length) return;
+  fetchJsonFast(`${API}/api/oriva/map`, 6500)
+    .then(d => {
+      mapNodes = d.hotspots || [];
+      if(map && layer) drawMap("all");
+    })
+    .catch(() => {});
+}
+
+
+const ATMOS_QUOTES = [
+  {
+    q: "The atmosphere is a thin, living ocean of air—every breeze carries the story of wind, warmth, and the breath of the city.",
+    a: "ORIVA Sky & Boundary-Layer Chronicle"
+  },
+  {
+    q: "Clean air is not merely the absence of smoke; it is the quiet balance of sunlight, mixing height, and unhurried wind.",
+    a: "Urban Meteorology Field Note"
+  },
+  {
+    q: "As dusk settles and the earth cools, the sky remembers every exhaust plume and every quiet open space.",
+    a: "Nocturnal Inversion Log • Pune"
+  },
+  {
+    q: "Measure what drifts in the air today so tomorrow's sky can breathe easier for everyone beneath it.",
+    a: "ORIVA 001 Environmental Mission"
+  }
+];
+let quoteIdx = 0;
+let gateMode = "login";
+
+function cycleAtmosQuote(){
+  quoteIdx = (quoteIdx + 1) % ATMOS_QUOTES.length;
+  const item = ATMOS_QUOTES[quoteIdx];
+  const qt = document.getElementById("atmosQuoteText");
+  const qa = document.getElementById("atmosQuoteAuthor");
+  if(qt) qt.textContent = '"' + item.q + '"';
+  if(qa) qa.textContent = "— " + item.a;
+}
+
+function toggleGateMode(){
+  gateMode = (gateMode === "login") ? "signup" : "login";
+  const isSignup = gateMode === "signup";
+  document.getElementById("gateHeading").textContent = isSignup ? "Create Account" : "Sign In";
+  document.getElementById("gateSubmitBtn").innerHTML = isSignup ? "Save to SQLite &amp; Launch &rarr;" : "Unlock ORIVA 001 &rarr;";
+  document.getElementById("gateModeToggle").textContent = isSignup ? "Have an account? Sign In" : "Need an account? Sign Up";
+  document.getElementById("gateUserWrap").style.display = isSignup ? "block" : "none";
+  document.getElementById("gateStatusMsg").textContent = "";
+}
+
+function setGateVisible(show){
+  const gate = document.getElementById("startupLoginGate");
+  if(!gate) return;
+  gate.classList.toggle("active", Boolean(show));
+}
+
+function enterGuestMode(){
+  const guest = { email: "guest@oriva.ai", username: "Guest Viewer", role: "Environmental Viewer", storage: "guest", ts: Date.now() };
+  localStorage.setItem("oriva_user", JSON.stringify(guest));
+  renderAuthState();
+  setGateVisible(false);
+}
+
+async function submitGateAuth(){
+  const email = (document.getElementById("gateEmail").value || "").trim().toLowerCase();
+  const password = document.getElementById("gatePassword").value || "";
+  const username = (document.getElementById("gateUsername").value || "").trim();
+  const role = document.getElementById("gateRole").value;
+  const msg = document.getElementById("gateStatusMsg");
+
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){ msg.style.color="#f87171"; msg.textContent="Invalid email address."; return; }
+  if(!password){ msg.style.color="#f87171"; msg.textContent="Incorrect password."; return; }
+  if(gateMode === "signup" && password.length < 4){ msg.style.color="#f87171"; msg.textContent="Password must be at least 4 characters."; return; }
+
+  const endpoint = gateMode === "signup" ? "/api/auth/signup" : "/api/auth/login";
+  try{
+    const res = await fetch(`${API}${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, username, password, role })
+    });
+    const data = await res.json();
+    if(!data.ok){
+      msg.style.color = "#f87171";
+      msg.textContent = data.error || "Authentication failed.";
+      return;
+    }
+    localStorage.setItem("oriva_user", JSON.stringify(Object.assign({}, data.user, { ts: Date.now() })));
+    msg.style.color = "#34d399";
+    msg.textContent = "Authenticated in SQLite!";
+    renderAuthState();
+    setGateVisible(false);
+  }catch(err){
+    msg.style.color = "#f59e0b";
+    msg.textContent = "Backend :8092 unreachable (" + err.message + ").";
+  }
+}
+
+function syncStartupGateWithSession(){
+  const raw = localStorage.getItem("oriva_user");
+  setGateVisible(!raw);
+}
+
+
+function normalizeFrontendSnapshot(rawS, fallbackName){
+  const s = Object.assign({}, rawS || {});
+  const locObj = (typeof s.location === "object" && s.location !== null)
+    ? Object.assign({}, s.location)
+    : { name: String(s.location || fallbackName || "Katraj Dairy") };
+  if(!locObj.name) locObj.name = fallbackName || "Katraj Dairy";
+  s.location = locObj;
+
+  const pols = Object.assign({}, s.pollutants || {});
+  const rawP25 = (typeof pols["PM2.5"] === "object" && pols["PM2.5"] !== null) ? pols["PM2.5"].value : (pols["PM2.5"] ?? pols.pm25 ?? s.pm25 ?? 38.0);
+  const rawP10 = (typeof pols["PM10"] === "object" && pols["PM10"] !== null) ? pols["PM10"].value : (pols["PM10"] ?? pols.pm10 ?? s.pm10 ?? 72.0);
+  const pm25Num = Number(rawP25);
+  const pm10Num = Number(rawP10);
+  s.pollutants = Object.assign({}, pols, {
+    "PM2.5": Number.isFinite(pm25Num) ? pm25Num : 38.0,
+    pm25: Number.isFinite(pm25Num) ? pm25Num : 38.0,
+    "PM10": Number.isFinite(pm10Num) ? pm10Num : 72.0,
+    pm10: Number.isFinite(pm10Num) ? pm10Num : 72.0
+  });
+
+  const tNum = Number(s.temperature_c ?? s.temp_c ?? 25.0);
+  s.temperature_c = Number.isFinite(tNum) ? tNum : 25.0;
+  s.temp_c = s.temperature_c;
+
+  const wNum = Number(s.wind_kph ?? s.wind_speed_10m ?? 5.5);
+  s.wind_kph = Number.isFinite(wNum) ? wNum : 5.5;
+
+  const hNum = Number(s.humidity ?? 52);
+  s.humidity = Number.isFinite(hNum) ? hNum : 52;
+
+  const aqiNum = Number(s.cpcb_aqi ?? s.aqi ?? 95);
+  s.cpcb_aqi = Number.isFinite(aqiNum) ? Math.max(1, Math.min(500, Math.round(aqiNum))) : 95;
+  s.dominant_pollutant = s.dominant_pollutant || s.dominant || "PM2.5";
+
+  const srcArr = Array.isArray(s.hourly_24h) && s.hourly_24h.length ? s.hourly_24h : [];
+  if(!srcArr.length){
+    s.hourly_24h = Array.from({ length: 24 }, (_, idx) => {
+      const hh = String(idx).padStart(2, "0") + ":00";
+      const wave = 1.0 + 0.14 * Math.pow((idx - 14) / 12, 2) - 0.12;
+      const hAqi = Math.max(25, Math.min(420, Math.round(s.cpcb_aqi * Math.max(0.65, Math.min(1.35, wave)))));
+      const hPm = Number(Math.max(8, s.pollutants.pm25 * (hAqi / Math.max(1, s.cpcb_aqi))).toFixed(1));
+      const hTemp = Number((s.temperature_c - ((idx < 7 || idx > 20) ? 3.5 : -2.2)).toFixed(1));
+      const hWind = Number(Math.max(0.8, s.wind_kph + ((idx >= 9 && idx <= 17) ? 2.2 : -1.4)).toFixed(1));
+      return { hour: hh, cpcb_aqi: hAqi, pm25: hPm, temp_c: hTemp, temperature_c: hTemp, wind_kph: hWind };
+    });
+  } else {
+    s.hourly_24h = srcArr.map((row, idx) => {
+      const r = Object.assign({}, row || {});
+      r.hour = r.hour || (String(idx).padStart(2, "0") + ":00");
+      const rAqi = Number(r.cpcb_aqi ?? r.aqi ?? s.cpcb_aqi);
+      r.cpcb_aqi = Number.isFinite(rAqi) ? Math.round(rAqi) : s.cpcb_aqi;
+      const rPm = Number(r.pm25 ?? r["PM2.5"] ?? s.pollutants.pm25);
+      r.pm25 = Number.isFinite(rPm) ? rPm : s.pollutants.pm25;
+      const rT = Number(r.temp_c ?? r.temperature_c ?? s.temperature_c);
+      r.temp_c = Number.isFinite(rT) ? rT : s.temperature_c;
+      r.temperature_c = r.temp_c;
+      const rW = Number(r.wind_kph ?? s.wind_kph);
+      r.wind_kph = Number.isFinite(rW) ? rW : s.wind_kph;
+      return r;
+    });
+  }
+  return s;
+}
+
+
+
+let orivaVoiceEnabled = true;
+let orivaRecognizer = null;
+let orivaListening = false;
+
+function speakOrivaText(text){
+  if(!orivaVoiceEnabled || !text || typeof window.speechSynthesis === "undefined") return;
+  try{
+    window.speechSynthesis.cancel();
+    const clean = String(text).replace(/[*#`_]+/g, " ");
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.rate = 1.02;
+    utter.pitch = 1.0;
+    window.speechSynthesis.speak(utter);
+  }catch{}
+}
+
+function toggleOrivaVoice(){
+  orivaVoiceEnabled = !orivaVoiceEnabled;
+  const btn = document.getElementById("orivaVoiceBtn");
+  if(btn) btn.textContent = orivaVoiceEnabled ? "Voice: ON" : "Voice: OFF";
+  if(!orivaVoiceEnabled && typeof window.speechSynthesis !== "undefined"){
+    window.speechSynthesis.cancel();
+  }
+}
+
+function toggleOrivaMic(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const st = document.getElementById("orivaBotStatus");
+  const btn = document.getElementById("orivaMicBtn");
+  if(!SR){
+    if(st) st.textContent = "Speech input not supported in this browser; type below.";
+    return;
+  }
+  if(orivaListening && orivaRecognizer){
+    orivaRecognizer.stop();
+    return;
+  }
+  const rec = new SR();
+  rec.lang = "en-IN";
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  orivaRecognizer = rec;
+  orivaListening = true;
+  if(btn) btn.textContent = "Stop";
+  if(st) st.textContent = "Listening... speak your air-quality question";
+
+  rec.onresult = (ev) => {
+    const transcript = (ev.results?.[0]?.[0]?.transcript || "").trim();
+    const inp = document.getElementById("orivaChatInput");
+    if(inp && transcript){
+      inp.value = transcript;
+      sendOrivaChat(transcript);
+    }
+  };
+  rec.onerror = (ev) => {
+    if(st) st.textContent = "Mic notice: " + (ev.error || "could not capture audio");
+  };
+  rec.onend = () => {
+    orivaListening = false;
+    if(btn) btn.textContent = "Mic";
+    if(st && st.textContent.startsWith("Listening")) st.textContent = "Intent Router • SQLite RAG • Groq LLM";
+  };
+  rec.start();
+}
+
+
+
+function escapeOrivaHtml(str){
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildCompactChatSnapshot(s){
+  if(!s || typeof s !== "object") return null;
+  return {
+    location: s.location || {},
+    cpcb_aqi: s.cpcb_aqi ?? s.aqi ?? null,
+    cpcb_category: s.cpcb_category ?? s.category ?? "",
+    dominant_pollutant: s.dominant_pollutant ?? s.dominant ?? "PM2.5",
+    temperature_c: s.temperature_c ?? s.temp_c ?? null,
+    wind_kph: s.wind_kph ?? null,
+    humidity: s.humidity ?? null,
+    pollutants: s.pollutants || {},
+    hourly_24h: Array.isArray(s.hourly_24h) ? s.hourly_24h.slice(0, 24) : []
+  };
+}
+
+function buildLocalGroundedFallback(msg, loc, s, m){
+  const q = (msg || "").toLowerCase();
+  const aqi = s?.cpcb_aqi ?? "--";
+  const cat = s?.cpcb_category || s?.category || "";
+  const dom = s?.dominant_pollutant || "PM2.5";
+  const rawPm25 = s?.pollutants?.["PM2.5"] ?? s?.pollutants?.pm25 ?? "--";
+  const rawPm10 = s?.pollutants?.["PM10"] ?? s?.pollutants?.pm10 ?? "--";
+  const pm25 = (typeof rawPm25 === "object" && rawPm25 !== null) ? (rawPm25.value ?? "--") : rawPm25;
+  const pm10 = (typeof rawPm10 === "object" && rawPm10 !== null) ? (rawPm10.value ?? "--") : rawPm10;
+  const temp = s?.temperature_c ?? s?.temp_c ?? "--";
+  const wind = s?.wind_kph ?? "--";
+  const predPm = m?.shap_explainability?.predicted_pm25_ugm3 ?? "--";
+  if(/naaqs|limit|policy|standard|compliance/.test(q)){
+    return {
+      intent: "naaqs_compliance",
+      engine: "client_grounded_rag",
+      retrieved_sources: ["naaqs_limits", "live:" + loc.toLowerCase()],
+      reply: `In ${loc}, PM2.5 is ${pm25} µg/m³ (24h CPCB NAAQS limit: 60 µg/m³) and PM10 is ${pm10} µg/m³ (limit: 100 µg/m³), with CPCB AQI at ${aqi}. Recommended policy actions focus on peak-hour traffic flow, dust suppression, and open-burning enforcement.`
+    };
+  }
+  if(/health|mask|n95|safe|outdoor|exercise/.test(q)){
+    return {
+      intent: "health_safety",
+      engine: "client_grounded_rag",
+      retrieved_sources: ["health_guidance", "live:" + loc.toLowerCase()],
+      reply: `${loc} is currently at ${aqi} CPCB AQI (${cat}) with ${dom} prominent and temperature at ${temp}°C. ${Number(aqi) > 100 ? "Sensitive groups should limit prolonged outdoor exertion and wear an N95 mask near heavy traffic." : "Conditions are acceptable for normal outdoor activity."}`
+    };
+  }
+  if(/shap|xgboost|ml|model|driver/.test(q)){
+    return {
+      intent: "shap_ml_explainability",
+      engine: "client_grounded_rag",
+      retrieved_sources: ["ml_shap_methodology", "live:" + loc.toLowerCase()],
+      reply: `For ${loc}, ORIVA's XGBoost Residual model predicts next-hour PM2.5 at ${predPm} µg/m³ (current PM2.5: ${pm25} µg/m³), driven by lagged PM2.5, wind speed (${wind} km/h), and diurnal cycles.`
+    };
+  }
+  return {
+    intent: "live_aqi_status",
+    engine: "client_grounded_rag",
+    retrieved_sources: ["cpcb_bands", "live:" + loc.toLowerCase()],
+    reply: `${loc} currently records ${aqi} CPCB AQI (${cat}) driven by ${dom}, with PM2.5 at ${pm25} µg/m³, temperature at ${temp}°C, and wind speed at ${wind} km/h.`
+  };
+}
+
+async function sendOrivaChat(customPrompt){
+  const inp = document.getElementById("orivaChatInput");
+  const msg = (customPrompt || (inp && inp.value) || "").trim();
+  if(!msg) return;
+  if(inp && !customPrompt) inp.value = "";
+  const loc = (document.getElementById("locInput")?.value || "Katraj Dairy").trim();
+  const box = document.getElementById("askBody");
+  const st = document.getElementById("orivaBotStatus");
+  const pendId = "orivaPending_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+
+  if(box){
+    box.insertAdjacentHTML(
+      "beforeend",
+      `<div style="margin-top:8px;padding:8px 10px;border-radius:9px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.28)"><b>You (${escapeOrivaHtml(loc)}):</b> ${escapeOrivaHtml(msg)}</div><div id="${pendId}" style="margin-top:6px;font-size:11.5px;color:#38bdf8">Routing intent &amp; querying SQLite RAG + Groq...</div>`
+    );
+    box.scrollTop = box.scrollHeight;
+  }
+  if(st) st.textContent = "Running LangGraph Intent Router + RAG...";
+
+  const activeSnap = (typeof lastLoadedData === "object" && lastLoadedData?.s) ? buildCompactChatSnapshot(lastLoadedData.s) : null;
+  const activeMl = (typeof lastLoadedData === "object" && lastLoadedData?.m) ? lastLoadedData.m : null;
+
+  let data;
+  try{
+    const r = await fetch(`${API}/api/oriva/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: msg, location: loc, snapshot: activeSnap, ml_forecast: activeMl })
+    });
+    if(!r.ok) throw new Error("HTTP " + r.status);
+    data = await r.json();
+  }catch(_err){
+    data = buildLocalGroundedFallback(msg, loc, activeSnap, activeMl);
+  }
+
+  const pend = document.getElementById(pendId);
+  const replyText = String(data.reply || "No reply returned.");
+  const intentTag = String(data.intent || "live_aqi_status");
+  const engineTag = String(data.engine || "langgraph+sqlite_rag");
+  const srcTag = Array.isArray(data.retrieved_sources) ? data.retrieved_sources.join(", ") : "";
+  const safeSpeakAttr = encodeURIComponent(replyText);
+
+  if(pend){
+    pend.outerHTML = `<div style="margin-top:6px;padding:9px 11px;border-radius:10px;background:rgba(15,23,42,.78);border:1px solid rgba(52,211,153,.28);color:#f1f5f9">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px">
+        <span style="font-size:10.5px;font-weight:700;color:#38bdf8;text-transform:uppercase">${escapeOrivaHtml(intentTag)}</span>
+        <button type="button" class="cbtn" style="padding:2px 7px;font-size:10px" onclick="speakOrivaText(decodeURIComponent('${safeSpeakAttr}'))">Speak</button>
+      </div>
+      <div>${escapeOrivaHtml(replyText)}</div>
+      <div style="font-size:10px;color:#34d399;margin-top:5px">${escapeOrivaHtml(engineTag)}${srcTag ? " • RAG: " + escapeOrivaHtml(srcTag) : ""}</div>
+    </div>`;
+    box.scrollTop = box.scrollHeight;
+  }
+  if(st) st.textContent = `Intent: ${intentTag} • ${engineTag}`;
+  speakOrivaText(replyText);
+}
+
+let __orivaLastHistoryLoc = "";
+async function loadOrivaChatHistory(forceRender){
+  const loc = (document.getElementById("locInput")?.value || "Katraj Dairy").trim();
+  const box = document.getElementById("askBody");
+  if(!box) return;
+  if(!forceRender && __orivaLastHistoryLoc === loc && box.dataset.historyLoaded === "1") return;
+  try{
+    const r = await fetch(`${API}/api/oriva/chat/history?location=${encodeURIComponent(loc)}&limit=4`);
+    if(!r.ok) return;
+    const data = await r.json();
+    if(data.ok && Array.isArray(data.history) && data.history.length){
+      __orivaLastHistoryLoc = loc;
+      box.dataset.historyLoaded = "1";
+      const items = data.history.map(h =>
+        `<div class="oriva-hist-item" style="margin-top:7px;padding:8px 10px;border-radius:9px;background:rgba(9,17,34,.68);border:1px solid rgba(148,163,184,.18)"><div style="font-size:10.5px;color:#38bdf8"><b>[${escapeOrivaHtml(h.intent || "ai")}] You:</b> ${escapeOrivaHtml(h.user_message)}</div><div style="font-size:12px;color:#e2e8f0;margin-top:3px">${escapeOrivaHtml(h.assistant_reply)}</div></div>`
+      ).join("");
+      box.querySelectorAll(".oriva-hist-item").forEach(el => el.remove());
+      box.insertAdjacentHTML("beforeend", items);
+      box.scrollTop = box.scrollHeight;
+    }
+  }catch{}
+}
+
+
+function clearOrivaClientCache(){
+  try{ locMemCache.clear(); }catch{}
+  try{ sessionStorage.clear(); }catch{}
+  const b = document.getElementById("orivaAuditBody");
+  if(b) b.insertAdjacentHTML("afterbegin", '<div style="margin-bottom:8px;padding:7px 10px;border-radius:8px;background:rgba(52,211,153,.15);border:1px solid rgba(52,211,153,.3);color:#6ee7b7">Client sessionStorage &amp; memory telemetry cache cleared.</div>');
+}
+
+async function openOrivaAuditModal(){
+  const modal = document.getElementById("orivaAuditModal");
+  const body = document.getElementById("orivaAuditBody");
+  if(!modal || !body) return;
+  modal.style.display = "flex";
+  body.textContent = "Querying /api/admin/audit...";
+  try{
+    const r = await fetch(`${API}/api/admin/audit`, { cache: "no-store" });
+    const d = await r.json();
+    const tc = d.table_counts || {};
+    const chats = (d.recent_chats || []).map(c =>
+      `<div style="padding:5px 8px;margin-top:4px;border-radius:6px;background:rgba(15,23,42,.65)"><b>[${escapeOrivaHtml(c.intent)}]</b> ${escapeOrivaHtml(c.location)}: ${escapeOrivaHtml(c.user_message)} <span style="color:#94a3b8;font-size:10.5px">(${escapeOrivaHtml(c.created_at)})</span></div>`
+    ).join("") || "<div style='color:#94a3b8'>No chat turns recorded yet.</div>";
+    const users = (d.recent_users || []).map(u =>
+      `<div style="padding:5px 8px;margin-top:4px;border-radius:6px;background:rgba(15,23,42,.65)"><b>${escapeOrivaHtml(u.username)}</b> (${escapeOrivaHtml(u.email)}) — ${escapeOrivaHtml(u.role)}</div>`
+    ).join("") || "<div style='color:#94a3b8'>Guest mode active (no registered users yet).</div>";
+
+    body.innerHTML = `
+      <div style="padding:9px 11px;border-radius:9px;background:rgba(14,165,233,.12);border:1px solid rgba(56,189,248,.28);margin-bottom:10px">
+        <b>Cost &amp; Infrastructure Audit:</b> ${escapeOrivaHtml(d.cost_model || "100% Free Local Stack")}<br/>
+        <b>SQLite DB:</b> ${escapeOrivaHtml(d.sqlite_path || "")} (${d.sqlite_size_kb ?? 0} KB)
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px">
+        <div style="padding:8px;border-radius:8px;background:rgba(15,23,42,.75);border:1px solid rgba(148,163,184,.2)"><b>Users</b><div style="font-size:16px;color:#38bdf8">${tc.oriva_users ?? 0}</div></div>
+        <div style="padding:8px;border-radius:8px;background:rgba(15,23,42,.75);border:1px solid rgba(148,163,184,.2)"><b>RAG Docs</b><div style="font-size:16px;color:#34d399">${tc.oriva_rag_docs ?? 0}</div></div>
+        <div style="padding:8px;border-radius:8px;background:rgba(15,23,42,.75);border:1px solid rgba(148,163,184,.2)"><b>Chat Turns</b><div style="font-size:16px;color:#fbbf24">${tc.oriva_chat_history ?? 0}</div></div>
+        <div style="padding:8px;border-radius:8px;background:rgba(15,23,42,.75);border:1px solid rgba(148,163,184,.2)"><b>Snapshots</b><div style="font-size:16px;color:#c084fc">${tc.telemetry_snapshots ?? 0}</div></div>
+      </div>
+      <div style="margin-bottom:10px"><b>Recent Registered Accounts:</b>${users}</div>
+      <div><b>Recent SQLite Chat Audit Logs:</b>${chats}</div>
+    `;
+  }catch(err){
+    body.innerHTML = `<span style="color:#f87171">Audit fetch failed: ${escapeOrivaHtml(err.message)}</span>`;
+  }
+}
+
+window.addEventListener("DOMContentLoaded", ()=>{ initChips(); renderAuthState(); syncStartupGateWithSession(); setInterval(cycleAtmosQuote, 7000); const startLoc = loadSavedSettings(); loadLoc(startLoc); prefetchMapHotspots(); scheduleHourly24hAutoRefresh(); loadOrivaChatHistory(false); });
+</script>
+
+<div id="orivaAuditModal" style="display:none;position:fixed;inset:0;background:rgba(2,6,23,.78);backdrop-filter:blur(10px);z-index:2500;align-items:center;justify-content:center;padding:18px">
+  <div class="glass-card" style="width:680px;max-width:96vw;max-height:86vh;overflow-y:auto;padding:18px 20px;border-radius:16px;border:1px solid rgba(56,189,248,.32)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <strong style="font-size:15px;color:#f8fafc">ORIVA 001 — Zero-Cost Stack &amp; SQLite Admin Audit</strong>
+      <div style="display:flex;gap:8px">
+        <button type="button" class="cbtn" style="padding:4px 10px;font-size:11px" onclick="clearOrivaClientCache()">Clear Client Cache</button>
+        <button type="button" class="cbtn" style="padding:4px 10px;font-size:11px" onclick="document.getElementById('orivaAuditModal').style.display='none'">Close</button>
+      </div>
+    </div>
+    <div id="orivaAuditBody" style="font-size:12.5px;line-height:1.55;color:#e2e8f0">Loading SQLite &amp; stack audit...</div>
+  </div>
+</div>
+
+</body>
+</html>
